@@ -304,6 +304,13 @@ To use the Ctrl+Space overlay, you need both the background service and the UI:
     npm start
     ```
 
+> The local bridge requires a session token and rejects browser origins. When
+> the assistant launches the UI with Ctrl+Space it injects the token
+> automatically. If you start both processes manually, set the same
+> `KIMIKO_OS_BRIDGE_TOKEN` value in both terminals before launching them.
+> Extra browser origins can be allowed with a comma-separated
+> `KIMIKO_OS_ALLOWED_ORIGINS` value (default: Electron/`file://` only).
+
 #### D. Running the CLI Tool
 To use the `kimiko` command from your terminal, verify it's installed in editable mode:
 ```powershell

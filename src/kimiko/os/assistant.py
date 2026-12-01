@@ -7,31 +7,33 @@ Features:
   - Expanded local HTTP bridge for Electron UI
 """
 
-import sys
 import base64
+import hmac
 import io
 import json
 import os
 import re
+import secrets
 import subprocess
+import sys
 import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 import keyboard
 import mss
 import psutil
-import pyperclip
 import pygetwindow as gw
+import pyperclip
 from PIL import Image
 
 from kimiko.config import get_settings
-from kimiko.os.screen_context import ScreenContextEngine
-from kimiko.os.command_executor import CommandExecutor
 from kimiko.os.automation_executor import AutomationExecutor
+from kimiko.os.command_executor import CommandExecutor
+from kimiko.os.screen_context import ScreenContextEngine
 from kimiko.tools.os_filesystem import OSFileSystem
 
 settings = get_settings()
@@ -63,6 +65,16 @@ STATE = {
 }
 
 OS_USER_ID = "00000000-0000-0000-0000-000000000001"
+
+# ── Bridge security ──
+# The local bridge exposes host file/command access. Every request must carry
+# this token, and browser-style requests must come from an allowed origin.
+BRIDGE_TOKEN = os.environ.get("KIMIKO_OS_BRIDGE_TOKEN") or secrets.token_urlsafe(32)
+ALLOWED_BRIDGE_ORIGINS = {"file://", "null"} | {
+    origin.strip()
+    for origin in os.environ.get("KIMIKO_OS_ALLOWED_ORIGINS", "").split(",")
+    if origin.strip()
+}
 
 
 def _get_pending_suggestion():
@@ -270,10 +282,28 @@ class SystemContext:
 class ContextServer(BaseHTTPRequestHandler):
     """Local bridge between Python backend and Electron UI."""
 
+    def _origin_allowed(self):
+        origin = self.headers.get("Origin")
+        return origin is None or origin in ALLOWED_BRIDGE_ORIGINS
+
+    def _is_authorized(self):
+        token = self.headers.get("X-Kimiko-Bridge-Token", "")
+        return (
+            self._origin_allowed()
+            and bool(token)
+            and hmac.compare_digest(token, BRIDGE_TOKEN)
+        )
+
     def _send_cors_headers(self):
-        self.send_header("Access-Control-Allow-Origin", "*")
+        # Never reflect an untrusted origin (and never use the wildcard).
+        origin = self.headers.get("Origin")
+        if origin in ALLOWED_BRIDGE_ORIGINS:
+            self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header(
+            "Access-Control-Allow-Headers", "Content-Type, X-Kimiko-Bridge-Token"
+        )
 
     def _json_response(self, data, status=200):
         self.send_response(status)
@@ -282,12 +312,40 @@ class ContextServer(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(json.dumps(data).encode())
 
+    def _queue_action(self, action_type, **details):
+        """Create a pending action with a server-generated confirmation secret."""
+        action_id = str(uuid.uuid4())[:8]
+        STATE["pending_action"] = {
+            "id": action_id,
+            "confirm_token": secrets.token_urlsafe(24),
+            "type": action_type,
+            **details,
+            "status": "pending",
+        }
+        return action_id
+
+    def _confirmation_valid(self, payload):
+        pending = STATE["pending_action"]
+        token = payload.get("confirm_token", "")
+        return (
+            bool(pending)
+            and bool(token)
+            and isinstance(token, str)
+            and hmac.compare_digest(token, pending.get("confirm_token", ""))
+        )
+
     def do_OPTIONS(self):
+        # Preflight requests never include custom headers, so check only the
+        # origin here. Actual requests still require the bridge token.
+        if not self._origin_allowed():
+            return self._json_response({"error": "forbidden origin"}, 403)
         self.send_response(200)
         self._send_cors_headers()
         self.end_headers()
 
     def do_GET(self):
+        if not self._is_authorized():
+            return self._json_response({"error": "unauthorized"}, 401)
         parsed = urlparse(self.path)
         path = parsed.path
 
@@ -388,6 +446,8 @@ class ContextServer(BaseHTTPRequestHandler):
             self._json_response({"error": "not found"}, 404)
 
     def do_POST(self):
+        if not self._is_authorized():
+            return self._json_response({"error": "unauthorized"}, 401)
         content_length = int(self.headers.get('Content-Length', 0))
         post_data = self.rfile.read(content_length) if content_length > 0 else b"{}"
         payload = json.loads(post_data) if post_data else {}
@@ -409,48 +469,28 @@ class ContextServer(BaseHTTPRequestHandler):
             
             # Logic: If it's safe (whitelisted), we can decide to run it immediately or ask.
             # For now, let's ASK for everything to be ultra-safe.
-            action_id = str(uuid.uuid4())[:8]
-            STATE["pending_action"] = {
-                "id": action_id,
-                "type": "terminal",
-                "command": cmd,
-                "status": "pending"
-            }
+            action_id = self._queue_action("terminal", command=cmd)
             self._json_response({"action_id": action_id, "status": "pending"})
 
         elif self.path == "/files/write":
             f_path = payload.get("path")
             content = payload.get("content")
-            action_id = str(uuid.uuid4())[:8]
-            STATE["pending_action"] = {
-                "id": action_id,
-                "type": "file_write",
-                "path": f_path,
-                "content": content,
-                "status": "pending"
-            }
+            action_id = self._queue_action("file_write", path=f_path, content=content)
             self._json_response({"action_id": action_id, "status": "pending"})
 
         elif self.path == "/automation/run":
             action = payload.get("action")
             params = payload.get("params", {})
-            action_id = str(uuid.uuid4())[:8]
-            STATE["pending_action"] = {
-                "id": action_id,
-                "type": "automation",
-                "action": action,
-                "params": params,
-                "status": "pending"
-            }
+            action_id = self._queue_action("automation", action=action, params=params)
             self._json_response({"action_id": action_id, "status": "pending"})
 
         elif self.path == "/approval/confirm":
-            action_id = payload.get("action_id")
-            if not STATE["pending_action"] or STATE["pending_action"]["id"] != action_id:
-                return self._json_response({"error": "Invalid action_id"}, 400)
-            
+            if not self._confirmation_valid(payload):
+                return self._json_response({"error": "Invalid confirmation token"}, 400)
+
             # Switch case for confirmation
             action = STATE["pending_action"]
+            action_id = action["id"]
             result_data = None
             
             if action["type"] == "terminal":
@@ -487,6 +527,8 @@ class ContextServer(BaseHTTPRequestHandler):
                 self._json_response({"success": True, "result": result})
 
         elif self.path == "/approval/deny":
+            if not self._confirmation_valid(payload):
+                return self._json_response({"error": "Invalid confirmation token"}, 400)
             STATE["pending_action"] = None
             self._json_response({"success": True})
 
@@ -654,9 +696,12 @@ class HotkeyManager:
 
         self.capture_context()
         ui_path = os.path.join(os.path.dirname(__file__), "ui-electron")
+        ui_env = os.environ.copy()
+        ui_env["KIMIKO_OS_BRIDGE_TOKEN"] = BRIDGE_TOKEN
         self.ui_process = subprocess.Popen(
             [self.electron_path, "."],
             cwd=ui_path,
+            env=ui_env,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
