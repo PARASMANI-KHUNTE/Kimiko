@@ -5,6 +5,7 @@ from __future__ import annotations
 from enum import StrEnum
 from functools import lru_cache
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -87,6 +88,13 @@ class Settings(BaseSettings):
     os_model: str = "qwen3.5:4b"  # Multimodal default; override in .env if needed
     os_screenshot_quality: int = 70
     os_screenshot_width: int = 1024
+
+    @field_validator("api_secret_key")
+    @classmethod
+    def _reject_default_secret_in_production(cls, value: str, info) -> str:
+        if value == "change-me-in-production" and info.data.get("env") == Environment.PRODUCTION:
+            raise ValueError("KIMIKO_API_SECRET_KEY must be set to a unique value in production")
+        return value
 
     @property
     def is_development(self) -> bool:

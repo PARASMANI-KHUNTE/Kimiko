@@ -21,10 +21,6 @@ const nextConfig: NextConfig = {
         source: "/api/metrics",
         destination: `${API_ORIGIN}/metrics`,
       },
-      {
-        source: "/v1/:path*",
-        destination: `${API_ORIGIN}/v1/:path*`,
-      },
     ];
   },
 };

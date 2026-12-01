@@ -1,11 +1,5 @@
-const API_BASE = ""; // Always use relative paths for Next.js proxy
-
-const API_KEY = process.env.NEXT_PUBLIC_API_KEY || "change-me-in-production";
-
-const headers = {
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${API_KEY}`,
-};
+const API_BASE = ""; // Always use relative paths for the server-side proxy
+const JSON_HEADERS = { "Content-Type": "application/json" };
 
 export interface ChatResponse {
     id: string;
@@ -90,9 +84,9 @@ export async function sendChat(
     model: string = "qwen3.5:4b",
     sessionId: string = "web-session"
 ): Promise<ChatResponse> {
-    const resp = await fetchWithTimeout(`${API_BASE}/v1/chat`, {
+    const resp = await fetchWithTimeout(`${API_BASE}/api/v1/chat`, {
         method: "POST",
-        headers,
+        headers: JSON_HEADERS,
         body: JSON.stringify({ message, model, session_id: sessionId }),
     });
 
@@ -103,8 +97,8 @@ export async function sendChat(
 export async function getChatHistory(sessionId: string): Promise<ChatMessage[]> {
     try {
         const resp = await fetchWithTimeout(
-            `${API_BASE}/v1/chat/history/${encodeURIComponent(sessionId)}`,
-            { headers }
+            `${API_BASE}/api/v1/chat/history/${encodeURIComponent(sessionId)}`,
+            { headers: JSON_HEADERS }
         );
         if (!resp.ok) return [];
         const data = await resp.json();
@@ -116,7 +110,7 @@ export async function getChatHistory(sessionId: string): Promise<ChatMessage[]> 
 
 export async function getModels(): Promise<ModelEntry[]> {
     try {
-        const resp = await fetchWithTimeout(`${API_BASE}/v1/models/catalog`, { headers });
+        const resp = await fetchWithTimeout(`${API_BASE}/api/v1/models/catalog`, { headers: JSON_HEADERS });
         if (!resp.ok) return [];
         const data = await resp.json();
         return Array.isArray(data.models) ? (data.models as ModelEntry[]) : [];
@@ -127,8 +121,8 @@ export async function getModels(): Promise<ModelEntry[]> {
 
 export async function getFacts(userId: string = "default"): Promise<Fact[]> {
     const resp = await fetchWithTimeout(
-        `${API_BASE}/v1/memory/facts?user_id=${encodeURIComponent(userId)}`,
-        { headers }
+        `${API_BASE}/api/v1/memory/facts?user_id=${encodeURIComponent(userId)}`,
+        { headers: JSON_HEADERS }
     );
     if (!resp.ok) throw new Error(await describeError(resp));
     const data = await resp.json();
@@ -136,7 +130,7 @@ export async function getFacts(userId: string = "default"): Promise<Fact[]> {
 }
 
 export async function getPlugins(): Promise<Plugin[]> {
-    const resp = await fetchWithTimeout(`${API_BASE}/v1/plugins`, { headers });
+    const resp = await fetchWithTimeout(`${API_BASE}/api/v1/plugins`, { headers: JSON_HEADERS });
     if (!resp.ok) throw new Error(await describeError(resp));
     const data = await resp.json();
     return Array.isArray(data.plugins) ? (data.plugins as Plugin[]) : [];
@@ -198,9 +192,9 @@ export async function* streamChat(
     sessionId: string = "web-session",
     signal?: AbortSignal
 ): AsyncGenerator<string> {
-    const resp = await fetch(`${API_BASE}/v1/chat/stream`, {
+    const resp = await fetch(`${API_BASE}/api/v1/chat/stream`, {
         method: "POST",
-        headers,
+        headers: JSON_HEADERS,
         body: JSON.stringify({ message, model, session_id: sessionId }),
         signal,
     });
@@ -294,9 +288,9 @@ export async function runAgent(
     maxSteps: number = 5,
     signal?: AbortSignal
 ): Promise<{ answer: string; steps: string[] }> {
-    const resp = await fetch(`${API_BASE}/v1/agent/run`, {
+    const resp = await fetch(`${API_BASE}/api/v1/agent/run`, {
         method: "POST",
-        headers,
+        headers: JSON_HEADERS,
         body: JSON.stringify({ goal, max_steps: maxSteps }),
         signal,
     });

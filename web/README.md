@@ -17,7 +17,13 @@ A premium Next.js dashboard for the Kimiko AI platform.
    ```
 
 2. **Configure Environment**:
-   Ensure `.env.local` points to your Kimiko API (default: `http://localhost:8000`).
+   Create `.env.local` with the backend origin and the private API credential:
+   ```bash
+   KIMIKO_API_URL=http://localhost:8000
+   KIMIKO_API_KEY=<same value as backend KIMIKO_API_SECRET_KEY>
+   ```
+   The key is read only by the server-side proxy (`/api/v1/*`) and must never
+   use a `NEXT_PUBLIC_` prefix. Requests from the browser do not contain it.
 
 3. **Run in development**:
    ```bash
