@@ -722,8 +722,16 @@
     </div>
 
     <script>
-        const { ipcRenderer } = require('electron');
         const BRIDGE = 'http://127.0.0.1:8001';
+        const closeWindow = () => window.kimikoBridge?.closeWindow?.();
+
+        // Every bridge call carries the per-session token injected by the
+        // Python assistant through the Electron preload script.
+        function bridgeFetch(url, options = {}) {
+            const headers = new Headers(options.headers || {});
+            headers.set('X-Kimiko-Bridge-Token', window.kimikoBridge?.token || '');
+            return fetch(`${BRIDGE}${url}`, { ...options, headers });
+        }
 
         // ── Tab Switching ──
         document.querySelectorAll('.tab').forEach(tab => {
@@ -740,14 +748,14 @@
         });
 
         // ── Approval Logic ──
-        let currentActionId = null;
+        let currentActionToken = null;
         function checkPendingActions() {
-            fetch(`${BRIDGE}/approval/pending`)
+            bridgeFetch(`/approval/pending`)
                 .then(r => r.json())
                 .then(data => {
                     const overlay = document.getElementById('approval-overlay');
                     if (data.pending) {
-                        currentActionId = data.pending.id;
+                        currentActionToken = data.pending.confirm_token;
                         let text = `Action requested: <br><code>${data.pending.type}</code>`;
                         if (data.pending.type === 'terminal') {
                             text = `Execute command: <br><code style="background:rgba(255,255,255,0.1); padding:4px; border-radius:4px;">${data.pending.command}</code>`;
@@ -767,20 +775,20 @@
         setInterval(checkPendingActions, 2000);
 
         document.getElementById('approve-btn').onclick = () => {
-            fetch(`${BRIDGE}/approval/confirm`, {
+            bridgeFetch(`/approval/confirm`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action_id: currentActionId })
+                body: JSON.stringify({ confirm_token: currentActionToken })
             }).then(() => {
                 document.getElementById('approval-overlay').style.display = 'none';
             });
         };
 
         document.getElementById('deny-btn').onclick = () => {
-            fetch(`${BRIDGE}/approval/deny`, {
+            bridgeFetch(`/approval/deny`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action_id: currentActionId })
+                body: JSON.stringify({ confirm_token: currentActionToken })
             }).then(() => {
                 document.getElementById('approval-overlay').style.display = 'none';
             });
@@ -807,7 +815,7 @@
         }
 
         function pollSuggestions() {
-            fetch(`${BRIDGE}/suggestions/pending`)
+            bridgeFetch(`/suggestions/pending`)
                 .then(r => r.json())
                 .then(data => renderSuggestion(data.pending || null))
                 .catch(() => { });
@@ -817,7 +825,7 @@
 
         document.getElementById('suggestion-dismiss-btn').onclick = () => {
             if (!activeSuggestion) return;
-            fetch(`${BRIDGE}/suggestions/dismiss`, {
+            bridgeFetch(`/suggestions/dismiss`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ suggestion_id: activeSuggestion.id })
@@ -831,7 +839,7 @@
             const query = activeSuggestion.suggested_query || activeSuggestion.message || '';
             if (!query) return;
             submitQuery(query);
-            fetch(`${BRIDGE}/suggestions/dismiss`, {
+            bridgeFetch(`/suggestions/dismiss`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ suggestion_id: activeSuggestion.id })
@@ -844,7 +852,7 @@
             const list = document.getElementById('file-list');
             list.innerHTML = '<div class="no-data">Scanning...</div>';
 
-            fetch(`${BRIDGE}/files/list?path=${encodeURIComponent(path)}`)
+            bridgeFetch(`/files/list?path=${encodeURIComponent(path)}`)
                 .then(r => r.json())
                 .then(data => {
                     currentPath = data.path;
@@ -866,7 +874,7 @@
         }
 
         function readFile(path) {
-            fetch(`${BRIDGE}/files/read?path=${encodeURIComponent(path)}`)
+            bridgeFetch(`/files/read?path=${encodeURIComponent(path)}`)
                 .then(r => r.json())
                 .then(data => {
                     if (data.error) alert(data.error);
@@ -879,7 +887,7 @@
         }
 
         function loadTerminalHistory() {
-            fetch(`${BRIDGE}/terminal/history`)
+            bridgeFetch(`/terminal/history`)
                 .then(r => r.json())
                 .then(data => {
                     const hist = document.getElementById('terminal-history');
@@ -925,7 +933,7 @@
             // For Phase 9, we transition to SSE if the goal involves OS tasks.
             // The /query endpoint will now return a stream if requested.
             // Simplified implementation for current bridge:
-            fetch(`${BRIDGE}/query`, {
+            bridgeFetch(`/query`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ query })
@@ -948,7 +956,7 @@
 
         input.onkeydown = (e) => {
             if (e.key === 'Enter') submitQuery();
-            if (e.key === 'Escape') ipcRenderer.send('close-window');
+            if (e.key === 'Escape') closeWindow();
         };
         sendBtn.onclick = () => submitQuery();
 
@@ -959,7 +967,7 @@
 
         // ── Real-Time Resource Polling ──
         function pollResources() {
-            fetch(`${BRIDGE}/context`)
+            bridgeFetch(`/context`)
                 .then(r => r.json())
                 .then(data => {
                     const r = data.resources || {};
@@ -975,7 +983,7 @@
 
         // ── System Panel Polling ──
         function pollSystem() {
-            fetch(`${BRIDGE}/system`)
+            bridgeFetch(`/system`)
                 .then(r => r.json())
                 .then(data => {
                     const r = data.resources || {};
@@ -1009,7 +1017,7 @@
 
         // ── Monitors Panel ──
         function loadMonitors() {
-            fetch(`${BRIDGE}/monitors`)
+            bridgeFetch(`/monitors`)
                 .then(r => r.json())
                 .then(data => {
                     const grid = document.getElementById('monitors-grid');
@@ -1038,7 +1046,7 @@
 
         // ── Memory Panel ──
         function loadMemories() {
-            fetch(`${BRIDGE}/memories`)
+            bridgeFetch(`/memories`)
                 .then(r => r.json())
                 .then(data => {
                     const list = document.getElementById('memory-list');
@@ -1061,7 +1069,7 @@
         }
 
         // ── Close ──
-        document.getElementById('close-btn').onclick = () => ipcRenderer.send('close-window');
+        document.getElementById('close-btn').onclick = () => closeWindow();
     </script>
 </body>
 

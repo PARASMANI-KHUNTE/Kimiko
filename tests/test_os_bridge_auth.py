@@ -1,0 +1,195 @@
+"""Security tests for the local OS bridge (issue #4).
+
+The bridge can execute host commands, so it must reject anonymous requests,
+never reflect a wildcard CORS origin, and require a server-generated
+confirmation secret before executing a queued action.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import sys
+import types
+
+import pytest
+
+EXTERNAL_MODULES = (
+    "keyboard",
+    "mss",
+    "psutil",
+    "pyperclip",
+    "pygetwindow",
+)
+
+
+@pytest.fixture()
+def bridge(monkeypatch):
+    """Import the bridge with its desktop-only dependencies stubbed out."""
+    for name in EXTERNAL_MODULES:
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+
+    pil = types.ModuleType("PIL")
+    pil.Image = types.ModuleType("PIL.Image")
+    monkeypatch.setitem(sys.modules, "PIL", pil)
+    monkeypatch.setitem(sys.modules, "PIL.Image", pil.Image)
+
+    screen_context = types.ModuleType("kimiko.os.screen_context")
+    screen_context.ScreenContextEngine = type("ScreenContextEngine", (), {})
+    monkeypatch.setitem(sys.modules, "kimiko.os.screen_context", screen_context)
+
+    automation = types.ModuleType("kimiko.os.automation_executor")
+    automation.AutomationExecutor = type("AutomationExecutor", (), {})
+    monkeypatch.setitem(sys.modules, "kimiko.os.automation_executor", automation)
+
+    os_filesystem = types.ModuleType("kimiko.tools.os_filesystem")
+    os_filesystem.OSFileSystem = type(
+        "OSFileSystem", (), {"write_file": staticmethod(lambda *a: True)}
+    )
+    monkeypatch.setitem(sys.modules, "kimiko.tools.os_filesystem", os_filesystem)
+
+    sys.modules.pop("kimiko.os.assistant", None)
+    module = __import__("kimiko.os.assistant", fromlist=["assistant"])
+    monkeypatch.setattr(module, "BRIDGE_TOKEN", "secret-bridge-token")
+    monkeypatch.setattr(
+        module,
+        "ALLOWED_BRIDGE_ORIGINS",
+        {"file://", "null"},
+    )
+    module.STATE["pending_action"] = None
+    module.STATE["action_results"].clear()
+    module.STATE["terminal_history"].clear()
+    yield module
+    sys.modules.pop("kimiko.os.assistant", None)
+
+
+def make_handler(bridge, path, body=None, headers=None):
+    handler = bridge.ContextServer.__new__(bridge.ContextServer)
+    handler.path = path
+    handler.headers = dict(headers or {})
+    handler.headers.setdefault("X-Kimiko-Bridge-Token", bridge.BRIDGE_TOKEN)
+    raw_body = json.dumps(body or {}).encode()
+    handler.headers.setdefault("Content-Length", str(len(raw_body)))
+    handler.rfile = io.BytesIO(raw_body)
+    handler.wfile = io.BytesIO()
+    handler.sent_headers = {}
+
+    def send_response(code):
+        handler.status = code
+
+    def send_header(key, value):
+        handler.sent_headers[key] = value
+
+    handler.send_response = send_response
+    handler.send_header = send_header
+    handler.end_headers = lambda: None
+    return handler
+
+
+def response(handler):
+    return json.loads(handler.wfile.getvalue().decode())
+
+
+def test_anonymous_requests_are_rejected(bridge):
+    get = make_handler(bridge, "/context", headers={"X-Kimiko-Bridge-Token": ""})
+    get.do_GET()
+    assert get.status == 401
+    assert "clipboard" not in response(get)
+
+    post = make_handler(
+        bridge,
+        "/terminal/run",
+        body={"command": "echo pwned"},
+        headers={"X-Kimiko-Bridge-Token": ""},
+    )
+    post.do_POST()
+    assert post.status == 401
+    assert bridge.STATE["pending_action"] is None
+
+
+def test_cors_never_uses_wildcard_and_rejects_web_origins(bridge):
+    allowed = make_handler(bridge, "/context", headers={"Origin": "file://"})
+    allowed.do_GET()
+    assert allowed.status == 200
+    assert allowed.sent_headers["Access-Control-Allow-Origin"] == "file://"
+    assert "X-Kimiko-Bridge-Token" in allowed.sent_headers["Access-Control-Allow-Headers"]
+
+    malicious = make_handler(
+        bridge,
+        "/context",
+        headers={"Origin": "https://evil.example"},
+    )
+    malicious.do_GET()
+    assert malicious.status == 401
+    assert "Access-Control-Allow-Origin" not in malicious.sent_headers
+
+    preflight = make_handler(
+        bridge,
+        "/context",
+        headers={"Origin": "https://evil.example"},
+    )
+    preflight.do_OPTIONS()
+    assert preflight.status == 403
+    assert preflight.sent_headers.get("Access-Control-Allow-Origin") != "*"
+
+
+def test_confirmation_requires_server_secret(bridge, monkeypatch):
+    executed = []
+    monkeypatch.setattr(
+        bridge.CommandExecutor,
+        "execute",
+        staticmethod(lambda command: executed.append(command) or {"success": True}),
+    )
+
+    queue = make_handler(bridge, "/terminal/run", body={"command": "echo hello"})
+    queue.do_POST()
+    assert queue.status == 200
+    pending = bridge.STATE["pending_action"]
+    assert pending["confirm_token"]
+    assert len(pending["confirm_token"]) >= 24
+
+    # A client-supplied action_id alone is not enough.
+    forged = make_handler(
+        bridge,
+        "/approval/confirm",
+        body={"action_id": pending["id"]},
+    )
+    forged.do_POST()
+    assert forged.status == 400
+    assert executed == []
+    assert bridge.STATE["pending_action"] is not None
+
+    # The real secret is needed, and it can only be used once.
+    confirm = make_handler(
+        bridge,
+        "/approval/confirm",
+        body={"action_id": "anything", "confirm_token": pending["confirm_token"]},
+    )
+    confirm.do_POST()
+    assert confirm.status == 200
+    assert executed == ["echo hello"]
+    assert bridge.STATE["pending_action"] is None
+
+    replay = make_handler(
+        bridge,
+        "/approval/confirm",
+        body={"confirm_token": pending["confirm_token"]},
+    )
+    replay.do_POST()
+    assert replay.status == 400
+
+
+def test_deny_requires_server_secret(bridge):
+    queue = make_handler(bridge, "/files/write", body={"path": "x.txt", "content": "x"})
+    queue.do_POST()
+    secret = bridge.STATE["pending_action"]["confirm_token"]
+
+    bad = make_handler(bridge, "/approval/deny", body={"confirm_token": "guess"})
+    bad.do_POST()
+    assert bad.status == 400
+    assert bridge.STATE["pending_action"] is not None
+
+    good = make_handler(bridge, "/approval/deny", body={"confirm_token": secret})
+    good.do_POST()
+    assert good.status == 200
+    assert bridge.STATE["pending_action"] is None
