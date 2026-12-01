@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from typing import Any, Dict, List, Optional, Type
+from typing import Any
 
 import structlog
 from pydantic import ValidationError
@@ -25,14 +25,14 @@ class ToolExecutor:
 
     def __init__(
         self,
-        allowed_paths: List[str] | None = None,
+        allowed_paths: list[str] | None = None,
         max_output_tokens: int = 4000,
         timeout: float = 30.0,
     ) -> None:
         # Resolve allowed paths to absolute real paths
         self.allowed_paths = [
-            os.path.realpath(p) for r in (allowed_paths or [])
-            if os.path.exists(r)
+            os.path.realpath(path) for path in (allowed_paths or [])
+            if os.path.exists(path)
         ]
         self.max_output_tokens = max_output_tokens
         self.timeout = timeout
@@ -90,9 +90,13 @@ class ToolExecutor:
         """Security helper: verify if a file path is within allowed sandboxed dirs."""
         if not self.allowed_paths:
             return False
-            
+
         real_path = os.path.realpath(path)
         for allowed in self.allowed_paths:
-            if real_path.startswith(allowed):
-                return True
+            try:
+                if os.path.commonpath([real_path, allowed]) == allowed:
+                    return True
+            except ValueError:
+                # Different drives (Windows) or mixed absolute/relative paths.
+                continue
         return False
