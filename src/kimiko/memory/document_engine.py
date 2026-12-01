@@ -26,7 +26,13 @@ class DocumentEngine:
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap
 
-    async def ingest(self, path: str, user_id: str, tags: List[str] | None = None) -> Dict[str, Any]:
+    async def ingest(
+        self,
+        path: str,
+        user_id: str,
+        tags: List[str] | None = None,
+        document_name: str | None = None,
+    ) -> Dict[str, Any]:
         """Ingest a document: extract, chunk, and index."""
         if not os.path.exists(path):
             raise FileNotFoundError(f"Document not found at {path}")
@@ -43,7 +49,7 @@ class DocumentEngine:
         logger.info("document_chunked", path=path, total_chunks=len(chunks))
 
         # 3. Index chunks in semantic memory — batch embed + one upsert.
-        doc_name = os.path.basename(path)
+        doc_name = document_name or os.path.basename(path)
         tags = (tags or []) + ["document", doc_name]
         total_chunks = len(chunks)
         metadata = [
