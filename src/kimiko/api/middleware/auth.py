@@ -1,10 +1,15 @@
-"""Authentication middleware — hashed API key validation (Fix #8).
+"""Authentication middleware — hashed API key validation.
 
 Keys stored in PostgreSQL, cached in Redis for performance.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
+
+import structlog
 from fastapi import HTTPException, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from passlib.hash import bcrypt
@@ -12,15 +17,19 @@ from sqlalchemy import select
 
 from kimiko.config import get_settings
 from kimiko.db.redis import get_redis
+from kimiko.db.session import session_scope
 from kimiko.models.database import ApiKey
-
-import structlog
 
 logger = structlog.get_logger(__name__)
 security = HTTPBearer(auto_error=False)
 
 # Redis cache TTL for validated keys (5 minutes)
 KEY_CACHE_TTL = 300
+
+
+def _cache_key_for(token: str) -> str:
+    """Cache key derived from the full token, never from a readable prefix."""
+    return f"auth:key:{hashlib.sha256(token.encode('utf-8')).hexdigest()}"
 
 
 async def verify_api_key(
@@ -44,23 +53,48 @@ async def verify_api_key(
         )
 
     token = credentials.credentials
+    cache_key = _cache_key_for(token)
 
     # Check Redis cache first
     try:
         redis = get_redis()
-        cached = await redis.get(f"auth:key:{token[:16]}")
+        cached = await redis.get(cache_key)
         if cached:
-            import json
             return json.loads(cached)
     except Exception:
-        pass  # Redis unavailable, fall through to DB
+        pass  # Redis unavailable, fall through to master key / DB
 
-    # Validate against database
-    # Note: In Phase 1, we also accept the API_SECRET_KEY as a master key
-    if token == settings.api_secret_key:
+    # Phase 1 master key. Compare in full, in constant time.
+    if hmac.compare_digest(
+        token.encode("utf-8"), settings.api_secret_key.encode("utf-8")
+    ):
         user_info = {"user_id": "admin", "role": "admin"}
         await _cache_key(token, user_info)
         return user_info
+
+    # Database-backed keys are stored as bcrypt hashes. Hashes cannot be
+    # searched by token, so verify each active row.
+    try:
+        async with session_scope() as session:
+            result = await session.execute(
+                select(ApiKey).where(ApiKey.is_active.is_(True)).limit(1000)
+            )
+            for api_key in result.scalars().all():
+                try:
+                    valid = verify_key_hash(token, api_key.key_hash)
+                except (ValueError, TypeError):
+                    continue  # Skip malformed stored hashes
+                if valid:
+                    user_info = {
+                        "user_id": str(api_key.user_id),
+                        "role": api_key.role,
+                        "key_id": str(api_key.id),
+                    }
+                    await _cache_key(token, user_info)
+                    return user_info
+    except Exception as exc:
+        # Database is optional for the master-key-only development setup.
+        logger.warning("api_key_database_lookup_failed", error=str(exc))
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -70,12 +104,11 @@ async def verify_api_key(
 
 
 async def _cache_key(token: str, user_info: dict) -> None:
-    """Cache a validated key in Redis."""
+    """Cache a validated key in Redis under a hash of the full token."""
     try:
-        import json
         redis = get_redis()
         await redis.set(
-            f"auth:key:{token[:16]}",
+            _cache_key_for(token),
             json.dumps(user_info),
             ex=KEY_CACHE_TTL,
         )
