@@ -12,7 +12,8 @@ from kimiko.api.middleware.rate_limit import (
     rate_limit_middleware,
 )
 from kimiko.core.orchestrator import RequestOrchestrator
-from kimiko.models.schemas import AgentTaskRequest, AgentTaskResponse
+from kimiko.db.bootstrap import resolve_user_id
+from kimiko.models.schemas import AgentTaskRequest, AgentTaskResponse, Message, Role
 
 router = APIRouter(prefix="/agent", tags=["agent"])
 
@@ -41,9 +42,13 @@ async def run_agent_task(
     logger.info("agent_task_received", goal=body.goal, session_id=session_id)
 
     try:
-        # Update engine settings from request
-        if body.max_steps:
-            orchestrator.agent_engine.max_steps = body.max_steps
+        user_id = resolve_user_id(body.user_id)
+        await orchestrator.memory.add_message(
+            session_id,
+            Message(role=Role.USER, content=body.goal),
+            request_id=request_id,
+            user_id=user_id,
+        )
 
         if body.images:
             await orchestrator.scheduler.schedule_vision(
@@ -57,8 +62,8 @@ async def run_agent_task(
         history = await orchestrator.memory.get_conversation(session_id)
         from langchain_core.messages import AIMessage, HumanMessage
         lc_history = []
-        for m in history:
-            if m.role == "user":
+        for m in history[:-1]:
+            if m.role == Role.USER:
                 lc_history.append(HumanMessage(content=m.content))
             else:
                 lc_history.append(AIMessage(content=m.content))
@@ -66,7 +71,14 @@ async def run_agent_task(
         answer, trace = await orchestrator.agent_engine.run(
             goal=body.goal,
             history=lc_history,
-            images=body.images
+            images=body.images,
+            max_steps=body.max_steps,
+        )
+        await orchestrator.memory.add_message(
+            session_id,
+            Message(role=Role.ASSISTANT, content=answer),
+            request_id=request_id,
+            user_id=user_id,
         )
         for _ in trace:
             await RateLimitManager.record_agent_step(client_id)
