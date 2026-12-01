@@ -1,0 +1,77 @@
+import type { NextRequest } from "next/server";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const API_ORIGIN = (process.env.KIMIKO_API_URL || "http://localhost:8000").replace(
+  /\/+$/,
+  ""
+);
+
+/**
+ * Server-side proxy for the Kimiko API.
+ *
+ * The browser never sees the API key: it is injected here from a private
+ * server-only environment variable. Requests targeting /api/v1/* are forwarded
+ * to the FastAPI /v1/* routes, including streaming responses.
+ */
+async function proxy(
+  request: NextRequest,
+  { params }: { params: Promise<{ path: string[] }> }
+): Promise<Response> {
+  const apiKey = process.env.KIMIKO_API_KEY;
+  if (!apiKey) {
+    return Response.json(
+      { detail: "KIMIKO_API_KEY is not configured on the web server" },
+      { status: 503 }
+    );
+  }
+
+  const { path } = await params;
+  const encodedPath = path.map((segment) => encodeURIComponent(segment)).join("/");
+  const query = request.nextUrl.searchParams.toString();
+  const target = `${API_ORIGIN}/v1/${encodedPath}${query ? `?${query}` : ""}`;
+
+  const headers = new Headers();
+  for (const [name, value] of request.headers.entries()) {
+    if (
+      ["authorization", "host", "content-length", "connection", "accept-encoding"].includes(
+        name.toLowerCase()
+      )
+    ) {
+      continue;
+    }
+    headers.set(name, value);
+  }
+  headers.set("Authorization", `Bearer ${apiKey}`);
+
+  try {
+    const upstream = await fetch(target, {
+      method: request.method,
+      headers,
+      body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
+      signal: request.signal,
+      cache: "no-store",
+    });
+
+    const responseHeaders = new Headers();
+    const contentType = upstream.headers.get("content-type");
+    if (contentType) responseHeaders.set("content-type", contentType);
+    responseHeaders.set("cache-control", "no-store");
+
+    return new Response(upstream.body, {
+      status: upstream.status,
+      statusText: upstream.statusText,
+      headers: responseHeaders,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown upstream error";
+    return Response.json({ detail: `Kimiko API unavailable: ${message}` }, { status: 502 });
+  }
+}
+
+export const GET = proxy;
+export const POST = proxy;
+export const PUT = proxy;
+export const PATCH = proxy;
+export const DELETE = proxy;

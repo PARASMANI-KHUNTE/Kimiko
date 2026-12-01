@@ -9,8 +9,10 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
+from pydantic import ValidationError
 
 from kimiko.api.middleware import auth
+from kimiko.config import Environment, get_settings
 
 
 class FakeRedis:
@@ -47,6 +49,17 @@ def auth_env(monkeypatch):
 
     monkeypatch.setattr(auth, "session_scope", no_database)
     return redis
+
+
+def test_production_rejects_the_default_master_key(monkeypatch):
+    monkeypatch.setenv("KIMIKO_ENV", Environment.PRODUCTION.value)
+    monkeypatch.setenv("KIMIKO_API_SECRET_KEY", "change-me-in-production")
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(ValidationError, match="unique value"):
+            get_settings()
+    finally:
+        get_settings.cache_clear()
 
 
 @pytest.mark.asyncio()
