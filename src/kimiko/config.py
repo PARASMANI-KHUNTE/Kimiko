@@ -90,6 +90,14 @@ class Settings(BaseSettings):
     os_screenshot_quality: int = 70
     os_screenshot_width: int = 1024
 
+    @field_validator("auto_create_schema")
+    @classmethod
+    def _disable_auto_create_schema_in_production(cls, value: bool, info) -> bool:
+        if info.data.get("env") == Environment.PRODUCTION and value:
+            # Alembic must be the only schema authority in production.
+            return False
+        return value
+
     @field_validator("api_secret_key")
     @classmethod
     def _reject_default_secret_in_production(cls, value: str, info) -> str:

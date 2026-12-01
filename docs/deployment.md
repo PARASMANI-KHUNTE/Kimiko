@@ -47,8 +47,9 @@ docker-compose up -d --build
 
 ## 🗄️ Database Bootstrap
 
-On startup the API creates any missing tables (`Base.metadata.create_all`, which
-is a no-op once the schema exists) and seeds a local default user:
+In development the API creates any missing tables at startup
+(`Base.metadata.create_all`, which is a no-op once the schema exists) and seeds
+a local default user:
 
 | Field | Value |
 | --- | --- |
@@ -57,8 +58,16 @@ is a no-op once the schema exists) and seeds a local default user:
 
 This makes `GET /v1/memory/facts?user_id=default` work on a brand-new database
 and attributes anonymous web/CLI chats to a real `users` row. It is controlled
-by `KIMIKO_AUTO_CREATE_SCHEMA` (default `true`); set it to `false` once Alembic
-migrations own the schema in production.
+by `KIMIKO_AUTO_CREATE_SCHEMA` (default `true` in development). Production
+always disables startup schema creation, so Alembic is the sole schema
+authority there:
+
+```bash
+alembic upgrade head
+```
+
+The migration chain is safe to run against a database that was previously
+bootstrapped by `create_all`; table and index creation is idempotent.
 
 ---
 
