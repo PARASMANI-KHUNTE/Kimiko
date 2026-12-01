@@ -296,7 +296,9 @@ class RequestOrchestrator:
                 try:
                     from kimiko.services.model_scheduler import ModelScheduler
                     scheduler = ModelScheduler()
-                    exists_resp = await llm._client.post(f"{scheduler.base_url}/api/show", json={"name": model})
+                    exists_resp = await llm._client.post(
+                        f"{scheduler.base_url}/api/show", json={"name": model}
+                    )
                     if exists_resp.status_code == 200:
                         # Model exists but not loaded - cold start, auto-loading in progress
                         response_content = (
@@ -306,7 +308,9 @@ class RequestOrchestrator:
                     else:
                         # Model doesn't exist - needs to be pulled
                         message = e.args[0] if e.args else str(e)
-                        model_name_to_pull = message.split("/")[-1].strip("'") if "/" in message else model
+                        model_name_to_pull = (
+                            message.split("/")[-1].strip("'") if "/" in message else model
+                        )
                         response_content = (
                             f"⚠️ Model '{model}' is not available in Ollama. "
                             f"Please run `ollama pull {model_name_to_pull}` to download it."
@@ -317,7 +321,7 @@ class RequestOrchestrator:
                         f"⚠️ Model '{model}' is not available. "
                         f"Please run `ollama pull {model}` to download it."
                     )
-                
+
                 return ChatResponse(
                     id=request_id,
                     session_id=session_id,
@@ -496,15 +500,16 @@ class RequestOrchestrator:
             else:
                 await self.scheduler.schedule_chat(model)
 
-            llm = get_llm_service()
-            token_stream = llm.stream(
-                model=model,
-                prompt=prompt_data["prompt"],
-                system=prompt_data["system"],
-                images=prompt_data.get("images"),
-                temperature=request.temperature,
-                max_tokens=request.max_tokens,
-            )
+            with LLM_GENERATION_DURATION.labels(model=model).time():
+                llm = get_llm_service()
+                token_stream = llm.stream(
+                    model=model,
+                    prompt=prompt_data["prompt"],
+                    system=prompt_data["system"],
+                    images=prompt_data.get("images"),
+                    temperature=request.temperature,
+                    max_tokens=request.max_tokens,
+                )
 
             # Collect the raw tokens with a thin wrapper instead of parsing
             # every SSE frame back from JSON (which doubled JSON work per token).
@@ -522,13 +527,53 @@ class RequestOrchestrator:
 
             full_response = "".join(collected_tokens)
             if full_response:
+                validated_content = await self._validate_citations(
+                    full_response, retrieval_results
+                )
+                grounding_score = self._lexical_grounding_score(
+                    validated_content, retrieval_results
+                )
+                if intent_result.intent == Intent.QUESTION and retrieval_results:
+                    if grounding_score < 0.1:
+                        logger.warning(
+                            "low_grounding_overlap",
+                            request_id=request_id,
+                            overlap=round(grounding_score, 3),
+                        )
+                    if get_settings().verify_grounding:
+                        is_supported = await self._verify_grounding(
+                            validated_content, retrieval_results, model
+                        )
+                        if not is_supported:
+                            validated_content = (
+                                "I do not have enough verified information in my memory "
+                                "to answer this question accurately."
+                            )
+                            grounding_score = 0.0
+
+                # Tokens have already been streamed; emit a post-stream metadata
+                # event so clients can apply the citation/grounding corrections.
+                yield {
+                    "data": json.dumps(
+                        {
+                            "event": "grounding",
+                            "data": validated_content,
+                            "metadata": {
+                                "request_id": request_id,
+                                "score": round(grounding_score, 3),
+                            },
+                        }
+                    )
+                }
                 await self.memory.add_message(
                     session_id,
-                    Message(role=Role.ASSISTANT, content=full_response),
+                    Message(role=Role.ASSISTANT, content=validated_content),
                     request_id=request_id,
                     user_id=request.user_id,
                 )
         except Exception as e:
+            if "model" in locals():
+                LLM_ERRORS.labels(model=model, error_type=type(e).__name__).inc()
             from kimiko.services.llm import ModelNotAvailableError
             if isinstance(e, ModelNotAvailableError):
                 # Distinguish between cold start vs. model not found
@@ -536,7 +581,9 @@ class RequestOrchestrator:
                 try:
                     from kimiko.services.model_scheduler import ModelScheduler
                     scheduler = ModelScheduler()
-                    exists_resp = await llm._client.post(f"{scheduler.base_url}/api/show", json={"name": model})
+                    exists_resp = await llm._client.post(
+                        f"{scheduler.base_url}/api/show", json={"name": model}
+                    )
                     if exists_resp.status_code == 200:
                         # Model exists but not loaded - cold start, auto-loading in progress
                         response_data = {
@@ -551,7 +598,9 @@ class RequestOrchestrator:
                     else:
                         # Model doesn't exist - needs to be pulled
                         message = e.args[0] if e.args else str(e)
-                        model_name_to_pull = message.split("/")[-1].strip("'") if "/" in message else model
+                        model_name_to_pull = (
+                            message.split("/")[-1].strip("'") if "/" in message else model
+                        )
                         response_data = {
                             "event": "error",
                             "data": (
@@ -568,7 +617,7 @@ class RequestOrchestrator:
                             f"Please run `ollama pull {model}` to download it."
                         ),
                     }
-                
+
                 yield {
                     "data": json.dumps(response_data),
                 }

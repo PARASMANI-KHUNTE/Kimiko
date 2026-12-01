@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from kimiko.api.deps import get_orchestrator
 from kimiko.api.middleware.auth import verify_api_key
+from kimiko.api.middleware.rate_limit import (
+    RateLimitManager,
+    rate_limit_middleware,
+)
 from kimiko.core.orchestrator import RequestOrchestrator
 from kimiko.models.schemas import AgentTaskRequest, AgentTaskResponse
 
@@ -18,13 +22,19 @@ logger = structlog.get_logger(__name__)
 @router.post("/run", response_model=AgentTaskResponse)
 async def run_agent_task(
     body: AgentTaskRequest,
+    http_request: Request,
     orchestrator: RequestOrchestrator = Depends(get_orchestrator),
-    _auth: dict = Depends(verify_api_key),
+    auth: dict = Depends(verify_api_key),
+    _rate: None = Depends(rate_limit_middleware),
 ) -> AgentTaskResponse:
     """Execute an autonomous task using the AI Agent.
-    
+
     The agent will reason, use tools, and provide a final answer.
     """
+    client_id = auth.get("key_id") or auth.get("user_id") or (
+        http_request.client.host if http_request.client else "unknown"
+    )
+    await RateLimitManager.check_agent_steps(client_id)
     request_id = structlog.contextvars.get_contextvars().get("request_id")
     session_id = body.session_id or request_id or "default"
 
@@ -36,7 +46,9 @@ async def run_agent_task(
             orchestrator.agent_engine.max_steps = body.max_steps
 
         if body.images:
-            await orchestrator.scheduler.schedule_vision(orchestrator.vision_engine.get_vision_model())
+            await orchestrator.scheduler.schedule_vision(
+                orchestrator.vision_engine.get_vision_model()
+            )
         else:
             from kimiko.config import get_settings
 
@@ -46,14 +58,18 @@ async def run_agent_task(
         from langchain_core.messages import AIMessage, HumanMessage
         lc_history = []
         for m in history:
-            if m.role == "user": lc_history.append(HumanMessage(content=m.content))
-            else: lc_history.append(AIMessage(content=m.content))
+            if m.role == "user":
+                lc_history.append(HumanMessage(content=m.content))
+            else:
+                lc_history.append(AIMessage(content=m.content))
 
         answer, trace = await orchestrator.agent_engine.run(
             goal=body.goal,
             history=lc_history,
             images=body.images
         )
+        for _ in trace:
+            await RateLimitManager.record_agent_step(client_id)
 
         return AgentTaskResponse(
             id=request_id or "unknown",
