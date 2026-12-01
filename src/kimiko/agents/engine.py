@@ -7,7 +7,7 @@ import re
 from typing import Any
 
 import structlog
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.graph import END, StateGraph
 
 from kimiko.agents.prompts import REACT_SYSTEM_PROMPT, TOOL_TEMPLATE
@@ -80,14 +80,6 @@ class AgentEngine:
             for t in tools
         ])
 
-        try:
-            system_content = REACT_SYSTEM_PROMPT.format(tools_description=tools_description)
-        except KeyError as e:
-            logger.error("prompt_formatting_failed_secondary", error=str(e))
-            system_content = REACT_SYSTEM_PROMPT.replace("{tools_description}", tools_description)
-
-        system_msg = SystemMessage(content=system_content)
-
         # Prepare messages for LLM (User and Assistant turns)
         messages = state["messages"]
 
@@ -152,7 +144,7 @@ class AgentEngine:
         # Parse Thought / Action / Final Answer
         thought_match = re.search(r"Thought:(.*?)(?=Action:|Final Answer:|$)", full_text, re.S)
         action_match = re.search(r"Action:\s*(.*)", full_text)
-        action_input_match = re.search(r"Action Input:.*?({.*})", full_text, re.S)
+        action_input_raw = re.search(r"Action Input:\s*(.*)", full_text, re.S)
         final_answer_match = re.search(r"Final Answer:\s*(.*)", full_text, re.S)
 
         thought = thought_match.group(1).strip() if thought_match else ""
@@ -165,12 +157,13 @@ class AgentEngine:
         }
 
         # PRIORITIZE ACTION OVER FINAL ANSWER
-        # This prevents hallucinated "Observation: ... Final Answer: ..." blocks from bypassing the actual tool call.
+        # This prevents hallucinated "Observation: ... Final Answer: ..." blocks
+        # from bypassing the actual tool call.
         if action_match:
             updates["action"] = action_match.group(1).strip()
             # Parse input as JSON
             try:
-                input_str = action_input_match.group(1).strip() if action_input_match else "{}"
+                input_str = action_input_raw.group(1).strip() if action_input_raw else ""
                 # Strip markdown blocks if the LLM wrapped the JSON
                 if input_str.startswith("```json"):
                     input_str = input_str[7:]
@@ -178,9 +171,19 @@ class AgentEngine:
                     input_str = input_str[3:]
                 if input_str.endswith("```"):
                     input_str = input_str[:-3]
+                input_str = input_str.strip()
 
-                updates["action_input"] = json.loads(input_str.strip())
-            except json.JSONDecodeError:
+                # Parse only the first JSON object after "Action Input:". A
+                # greedy ``{.*}`` spans later braces in explanations or the
+                # Final Answer fallback and silently drops the real input.
+                start = input_str.find("{")
+                if start == -1:
+                    updates["action_input"] = {}
+                else:
+                    updates["action_input"], _ = json.JSONDecoder().raw_decode(
+                        input_str[start:]
+                    )
+            except (json.JSONDecodeError, ValueError):
                 updates["action_input"] = {}
             updates["next_step"] = "act"
 
@@ -228,7 +231,13 @@ class AgentEngine:
             "trace": (state.get("trace") or []) + [f"Observation: {observation}"]
         }
 
-    async def run(self, goal: str, history: list[BaseMessage] | None = None, images: list[str] | None = None) -> tuple[str, list[str]]:
+    async def run(
+        self,
+        goal: str,
+        history: list[BaseMessage] | None = None,
+        images: list[str] | None = None,
+        max_steps: int | None = None,
+    ) -> tuple[str, list[str]]:
         """Run the agent until it reaches a conclusion or max steps."""
         initial_state: AgentState = {
             "messages": (history or []) + [HumanMessage(content=goal)],
@@ -237,7 +246,7 @@ class AgentEngine:
             "action": None,
             "observation": None,
             "step_count": 0,
-            "max_steps": self.max_steps,
+            "max_steps": max_steps if max_steps is not None else self.max_steps,
             "images": images or [],
             "trace": []
         }
