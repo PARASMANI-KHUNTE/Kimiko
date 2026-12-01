@@ -5,14 +5,14 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
-from sse_starlette.sse import EventSourceResponse
-from sqlalchemy.ext.asyncio import AsyncSession
-
 import structlog
+from fastapi import APIRouter, Depends, Request
+from sqlalchemy.ext.asyncio import AsyncSession
+from sse_starlette.sse import EventSourceResponse
+
 from kimiko.api.deps import get_db_session, get_orchestrator
 from kimiko.api.middleware.auth import verify_api_key
-from kimiko.api.middleware.rate_limit import rate_limit_middleware
+from kimiko.api.middleware.rate_limit import RateLimitManager, rate_limit_middleware
 from kimiko.core.orchestrator import RequestOrchestrator
 from kimiko.memory.short_term import ShortTermMemory
 from kimiko.models.schemas import ChatRequest, ChatResponse
@@ -56,6 +56,9 @@ async def chat(
         # Return a hint to use the stream endpoint
         request.stream = False
 
+    if request.max_tokens is not None:
+        RateLimitManager.check_token_limit(request.max_tokens)
+
     request_id = structlog.contextvars.get_contextvars().get("request_id")
     return await orchestrator.process(request, db=db, request_id=request_id)
 
@@ -73,9 +76,12 @@ async def chat_stream(
 
     Supports backpressure: stops generation if client disconnects.
     """
+    if request.max_tokens is not None:
+        RateLimitManager.check_token_limit(request.max_tokens)
+
     disconnect_event = asyncio.Event()
 
-    async def check_disconnect():
+    async def check_disconnect() -> None:
         """Monitor for client disconnect."""
         while not disconnect_event.is_set():
             if await http_request.is_disconnected():
@@ -83,16 +89,26 @@ async def chat_stream(
                 return
             await asyncio.sleep(0.5)
 
-    # Start disconnect monitor
-    asyncio.create_task(check_disconnect())
+    watcher = asyncio.create_task(check_disconnect())
 
     async def event_generator():
         request_id = structlog.contextvars.get_contextvars().get("request_id")
-        async for sse_event in orchestrator.process_stream(
-            request, db=db, request_id=request_id, disconnect_event=disconnect_event
-        ):
-            if disconnect_event.is_set():
-                break
-            yield sse_event
+        try:
+            async for sse_event in orchestrator.process_stream(
+                request, db=db, request_id=request_id, disconnect_event=disconnect_event
+            ):
+                if disconnect_event.is_set():
+                    break
+                yield sse_event
+        finally:
+            # Normal completion, client disconnect, or upstream error must all
+            # stop the background watcher; otherwise it lives as long as the
+            # event loop and leaks one task per streamed response.
+            disconnect_event.set()
+            watcher.cancel()
+            try:
+                await watcher
+            except asyncio.CancelledError:
+                pass
 
     return EventSourceResponse(event_generator())
