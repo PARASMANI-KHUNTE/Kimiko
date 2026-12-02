@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import inspect
-import os
 import sys
 from pathlib import Path
 from typing import Dict, List
@@ -14,7 +13,6 @@ import structlog
 
 from kimiko.plugins.base import PluginBase
 from kimiko.tools.registry import ToolRegistry
-from kimiko.tools.base import BaseTool
 
 logger = structlog.get_logger(__name__)
 
