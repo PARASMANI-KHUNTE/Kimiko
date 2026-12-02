@@ -13,10 +13,10 @@ import subprocess
 import structlog
 
 from kimiko.core.observability import (
-    GPU_VRAM_USED_BYTES,
-    GPU_VRAM_TOTAL_BYTES,
-    GPU_UTILIZATION_PERCENT,
     GPU_TEMPERATURE_CELSIUS,
+    GPU_UTILIZATION_PERCENT,
+    GPU_VRAM_TOTAL_BYTES,
+    GPU_VRAM_USED_BYTES,
 )
 
 logger = structlog.get_logger(__name__)

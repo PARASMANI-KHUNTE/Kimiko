@@ -24,7 +24,7 @@ class VisionEngine:
 
     def validate_and_preprocess(self, base64_image: str) -> str:
         """Validate base64 image and resize if it exceeds max dimensions.
-        
+
         Returns the processed image as a base64 string.
         """
         try:

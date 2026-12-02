@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import structlog
-from sqlalchemy import select, and_
+from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from kimiko.models.database import UserFact
 from kimiko.memory.fact_extraction import ExtractedFact
+from kimiko.models.database import UserFact
 
 logger = structlog.get_logger(__name__)
 
@@ -45,7 +45,7 @@ class FactStore:
         index: dict[tuple[str, str], UserFact] = {
             (row.category, row.fact): row for row in result.scalars().all()
         }
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
         for fact in facts:
             key = (fact.category, fact.fact)
@@ -103,44 +103,44 @@ class FactStore:
             stmt = stmt.where(UserFact.category == category)
         if limit is not None:
             stmt = stmt.limit(limit)
-        
+
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
     async def apply_decay(self, user_id: str) -> int:
         """Apply passive decay to all facts for a user.
-        
+
         Uses exponential formula: confidence = confidence * exp(-decay_rate * days_since_seen).
         Enforces a MIN_CONFIDENCE floor so core knowledge is never fully deleted.
         """
         import math
-        
+
         user_uuid = uuid.UUID(user_id)
-        
+
         # Fetch all facts to safely calculate timedelta
         stmt = select(UserFact).where(UserFact.user_id == user_uuid)
         result = await self.session.execute(stmt)
         facts = result.scalars().all()
-        
-        now = datetime.now(timezone.utc)
+
+        now = datetime.now(UTC)
         decayed_count = 0
-        
+
         for fact in facts:
             # Ensure timezone awareness
             last_seen = (
-                fact.last_seen.replace(tzinfo=timezone.utc)
+                fact.last_seen.replace(tzinfo=UTC)
                 if fact.last_seen.tzinfo is None
                 else fact.last_seen
             )
             days_since = max(0, (now - last_seen).days)
-            
+
             if days_since > 0:
                 new_conf = fact.confidence_score * math.exp(-DECAY_RATE * days_since)
                 # Keep floor so facts don't permanently disappear
                 fact.confidence_score = max(MIN_CONFIDENCE, new_conf)
                 decayed_count += 1
-                
+
         await self.session.commit()
-        
+
         logger.info("fact_decay_applied", user_id=user_id, decayed_count=decayed_count)
         return decayed_count

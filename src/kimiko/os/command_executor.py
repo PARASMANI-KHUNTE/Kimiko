@@ -6,16 +6,16 @@ Handles:
   - Error reporting
 """
 
-import subprocess
-import shlex
 import logging
-from typing import Dict, Any, Optional, Tuple
+import shlex
+import subprocess
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
 # Strictly whitelisted commands
 ALLOWED_BASE_COMMANDS = {
-    "git", "python", "pip", "npm", "ls", "dir", "cat", "echo", "mkdir", "cd", 
+    "git", "python", "pip", "npm", "ls", "dir", "cat", "echo", "mkdir", "cd",
     "ipconfig", "systeminfo", "tasklist", "ping", "tree", "type", "where"
 }
 
@@ -26,7 +26,7 @@ class CommandExecutor:
     """Safely executes whitelisted terminal commands on the host."""
 
     @staticmethod
-    def is_safe(command: str) -> Tuple[bool, str]:
+    def is_safe(command: str) -> tuple[bool, str]:
         """Check if a command is in the whitelist and doesn't contain dangerous patterns."""
         cmd_parts = shlex.split(command)
         if not cmd_parts:
@@ -43,7 +43,7 @@ class CommandExecutor:
         return True, ""
 
     @staticmethod
-    def execute(command: str, cwd: Optional[str] = None) -> Dict[str, Any]:
+    def execute(command: str, cwd: str | None = None) -> dict[str, Any]:
         """Execute a command and return stdout/stderr/exit_code."""
         is_safe, reason = CommandExecutor.is_safe(command)
         if not is_safe:
@@ -66,7 +66,7 @@ class CommandExecutor:
                 text=True,
                 timeout=30 # 30s timeout for safety
             )
-            
+
             return {
                 "success": result.returncode == 0,
                 "stdout": result.stdout,

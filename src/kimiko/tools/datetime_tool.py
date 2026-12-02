@@ -6,7 +6,7 @@ the user-friendly local representation.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 from pydantic import BaseModel, Field
 
@@ -40,7 +40,7 @@ class DateTimeTool(BaseTool):
 
     async def run(self, timezone_offset_hours: float = 0.0) -> str:
         """Return the current datetime in both UTC and the requested timezone."""
-        utc_now = datetime.now(timezone.utc)
+        utc_now = datetime.now(UTC)
 
         if timezone_offset_hours != 0.0:
             tz = timezone(timedelta(hours=timezone_offset_hours))

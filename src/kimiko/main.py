@@ -32,9 +32,9 @@ async def lifespan(app: FastAPI):
 
     # 1-3. Redis, PostgreSQL, and Qdrant are independent; connect in parallel
     # so cold starts are not the sum of three sequential handshakes.
+    from kimiko.db.qdrant import init_qdrant
     from kimiko.db.redis import init_redis
     from kimiko.db.session import init_db
-    from kimiko.db.qdrant import init_qdrant
 
     await asyncio.gather(init_redis(), init_db(), init_qdrant())
     logger.info("datastores_connected")
@@ -72,11 +72,11 @@ async def lifespan(app: FastAPI):
     except asyncio.CancelledError:
         pass
 
-    from kimiko.services.llm import close_llm_service
-    from kimiko.services.embedding import close_embedding_service
+    from kimiko.db.qdrant import close_qdrant
     from kimiko.db.redis import close_redis
     from kimiko.db.session import close_db
-    from kimiko.db.qdrant import close_qdrant
+    from kimiko.services.embedding import close_embedding_service
+    from kimiko.services.llm import close_llm_service
 
     await close_llm_service()
     await close_embedding_service()

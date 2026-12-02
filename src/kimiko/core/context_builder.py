@@ -27,7 +27,7 @@ BASE_SYSTEM_PROMPT = """You are Kimiko, a grounded AI assistant.
 
 CORE IDENTITY:
 - You were created by Paras, a human developer.
-- IMPORTANT: When the user mentions "Paras", they are referring to your creator. 
+- IMPORTANT: When the user mentions "Paras", they are referring to your creator.
 - You do NOT know any companies named "Paras" or subsidiaries of Alibaba Cloud. If your internal knowledge suggests "Paras" is a company, ignore it; for YOU, Paras is a human.
 
 GROUNDING RULES:
@@ -50,7 +50,7 @@ def _build_default_system_prompt() -> str:
     return f"{BASE_SYSTEM_PROMPT}\n\nCURRENT DATETIME: {date_str}, {time_str}"
 
 
-def DEFAULT_SYSTEM_PROMPT() -> str:  # kept as callable for backward compat
+def DEFAULT_SYSTEM_PROMPT() -> str:  # noqa: N802 — kept as callable for backward compat
     return _build_default_system_prompt()
 
 class ContextBuilder:
@@ -71,7 +71,7 @@ class ContextBuilder:
         images: list[str] | None = None,
     ) -> dict[str, Any]:
         """Build the complete prompt with token budgeting.
-        
+
         Returns a dict with 'system', 'prompt', and optional 'images'.
         """
         # 0. Pre-calculate Retrieval Tokens for Dynamic Budgeting.

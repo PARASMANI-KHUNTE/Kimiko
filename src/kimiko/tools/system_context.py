@@ -1,9 +1,12 @@
 """System Context tool for OS Agent — retrieves screen OCR and UI tree."""
 
+from typing import Any
+
 import httpx
 from pydantic import BaseModel, Field
-from typing import Dict, Any
+
 from kimiko.tools.base import BaseTool
+
 
 class ContextArgs(BaseModel):
     detailed: bool = Field(True, description="Whether to include full OCR and UI element tree.")
@@ -20,7 +23,7 @@ class SystemContextTool(BaseTool):
     def args_schema(self) -> type[BaseModel]:
         return ContextArgs
 
-    async def run(self, detailed: bool = True) -> Dict[str, Any]:
+    async def run(self, detailed: bool = True) -> dict[str, Any]:
         from kimiko.config import get_settings
         from kimiko.tools.os_bridge import get_os_bridge_headers
 

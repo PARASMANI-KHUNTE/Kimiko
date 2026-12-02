@@ -1,9 +1,9 @@
 """Multi-User Isolation Test — verifies no cross-contamination of memory, facts, or conversations."""
 
-import unittest
 import os
-import httpx
+import unittest
 
+import httpx
 
 API_URL = os.getenv("API_URL", "http://localhost:8000/v1")
 HEADERS = {"X-API-Key": "test-key-123"}
@@ -64,7 +64,7 @@ class TestMultiUserIsolation(unittest.TestCase):
                 print(f"User B recall answer: {answer}")
 
                 # Critical assertion: User B should NOT see User A's data
-                self.assertNotIn("alice", answer, 
+                self.assertNotIn("alice", answer,
                     "CROSS-USER LEAK DETECTED: User B's response contains User A's name!")
 
 

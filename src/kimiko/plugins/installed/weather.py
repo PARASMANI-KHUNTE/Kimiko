@@ -1,6 +1,6 @@
 """Example Weather Plugin — demonstrating dynamic tool loading via PluginBase."""
 
-from typing import Any, List
+from typing import Any
 
 import structlog
 from pydantic import BaseModel, Field
@@ -51,10 +51,10 @@ class WeatherPlugin(PluginBase):
     version: str = "1.0.0"
     author: str = "KimikoCore"
     description: str = "Provides real-time weather observation capabilities."
-    capabilities: List[str] = ["weather", "environmental"]
+    capabilities: list[str] = ["weather", "environmental"]
 
     def initialize(self) -> None:
         logger.info("weather_plugin_initialized")
 
-    def get_tools(self) -> List[BaseTool]:
+    def get_tools(self) -> list[BaseTool]:
         return [WeatherTool()]

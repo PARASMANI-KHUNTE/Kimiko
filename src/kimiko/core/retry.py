@@ -10,7 +10,8 @@ from __future__ import annotations
 import asyncio
 import functools
 import random
-from typing import Any, Callable, Sequence, Type
+from collections.abc import Callable, Sequence
+from typing import Any
 
 import structlog
 
@@ -28,7 +29,7 @@ def with_retry(
     max_retries: int = 3,
     base_delay: float = 0.5,
     max_delay: float = 5.0,
-    retryable_exceptions: Sequence[Type[Exception]] = DEFAULT_RETRYABLE,
+    retryable_exceptions: Sequence[type[Exception]] = DEFAULT_RETRYABLE,
     jitter: bool = True,
 ) -> Callable:
     """Decorator that retries an async function with exponential backoff.

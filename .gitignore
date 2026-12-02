@@ -36,12 +36,19 @@ Thumbs.db
 .coverage
 htmlcov/
 .pytest_cache/
+.ruff_cache/
 
 # Mypy
 .mypy_cache/
 
 # Logs
 *.log
+*logs*.txt
+api_raw.txt
+traceback_*.txt
+
+# Local AI assistant config
+.claude/
 
 # Temp
 tmp/

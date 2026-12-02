@@ -1,8 +1,9 @@
 """Automation Executor — controls Windows applications via pywinauto."""
 
 import time
+from typing import Any
+
 import structlog
-from typing import Dict, Any
 
 try:
     from pywinauto import Application, Desktop
@@ -21,7 +22,7 @@ class AutomationExecutor:
         if not Application:
             logger.warning("pywinauto_not_installed", os="windows")
 
-    def execute(self, action: str, params: Dict[str, Any]) -> str:
+    def execute(self, action: str, params: dict[str, Any]) -> str:
         """Execute an automation command."""
         if not Application:
             return "Error: pywinauto is not supported or installed in this environment."
@@ -45,13 +46,13 @@ class AutomationExecutor:
         """Open an executable."""
         if not path:
             return "Error: App path is required."
-        
+
         # We don't connect immediately because it might take time to load
         if args:
             Application(backend="uia").start(f'"{path}" {args}')
         else:
             Application(backend="uia").start(path)
-        
+
         # Small delay to let the app window initialize
         time.sleep(2)
         return f"Successfully started '{path}'."
@@ -60,14 +61,14 @@ class AutomationExecutor:
         """Focus an application window by title."""
         if not title:
             return "Error: Window title is required."
-        
+
         desktop = Desktop(backend="uia")
         # Find window containing the title (case insensitive regex roughly)
         windows = desktop.windows(title_re=f".*{title}.*", visible_only=True)
-        
+
         if not windows:
             return f"Error: No visible window found matching '{title}'."
-            
+
         win = windows[0]
         win.set_focus()
         return f"Successfully focused window '{win.window_text()}'."
@@ -76,7 +77,7 @@ class AutomationExecutor:
         """Type keys using pywinauto keyboard module (active window)."""
         if not keys:
             return "Error: Keys are required."
-        
+
         # pywinauto uses Special keys like {ENTER}, {TAB}.
         send_keys(keys, with_spaces=True)
         return f"Successfully typed '{keys}' into the active window."
@@ -85,16 +86,16 @@ class AutomationExecutor:
         """Click a UI element within a specified window."""
         if not title:
             return "Error: Parent window title is required for targeting."
-            
+
         desktop = Desktop(backend="uia")
         windows = desktop.windows(title_re=f".*{title}.*", visible_only=True)
-        
+
         if not windows:
             return f"Error: Target window matching '{title}' not found."
-            
+
         win = windows[0]
         win.set_focus()
-        
+
         # Attempt to click based on element title/regex and control type
         try:
             if title_re and control_type:
@@ -105,7 +106,7 @@ class AutomationExecutor:
                 elem = win.child_window(control_type=control_type)
             else:
                 return "Error: Must provide either control_type or element title_re to click."
-                
+
             elem.click_input()
             return f"Successfully clicked element in '{win.window_text()}'."
         except Exception as e:

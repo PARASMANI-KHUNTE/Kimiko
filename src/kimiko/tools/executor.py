@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections import deque
-from collections.abc import Awaitable, Callable
-from datetime import datetime, timezone
 import os
 import time
+from collections import deque
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import structlog
@@ -66,7 +66,7 @@ class ToolExecutor:
         error_preview: str | None = None,
     ) -> None:
         entry: dict[str, Any] = {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "tool": tool_name,
             "arguments": arguments,
             "duration_ms": round(duration_ms, 2),
@@ -126,7 +126,7 @@ class ToolExecutor:
             )
             return observation
 
-        except asyncio.TimeoutError:
+        except TimeoutError:
             duration_ms = (time.time() - start_time) * 1000
             logger.error("tool_timeout", tool=tool_name, timeout=self.timeout)
             await self._record_audit(

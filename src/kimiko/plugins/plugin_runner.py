@@ -12,7 +12,7 @@ from typing import Any
 
 import structlog
 
-from kimiko.core.observability import TOOL_EXECUTION_DURATION, AGENT_STEPS_TOTAL
+from kimiko.core.observability import AGENT_STEPS_TOTAL, TOOL_EXECUTION_DURATION
 from kimiko.tools.base import BaseTool
 
 logger = structlog.get_logger(__name__)
@@ -64,7 +64,7 @@ class PluginRunner:
             )
             return result
 
-        except asyncio.TimeoutError:
+        except TimeoutError:
             elapsed = time.perf_counter() - start_time
             TOOL_EXECUTION_DURATION.labels(tool_name=tool_name).observe(elapsed)
             AGENT_STEPS_TOTAL.labels(status="timeout").inc()

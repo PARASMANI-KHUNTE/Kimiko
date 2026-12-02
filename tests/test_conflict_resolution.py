@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
 import unittest
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from kimiko.core.retrieval_engine import RetrievalEngine
@@ -40,7 +40,7 @@ class _FakeMemoryManagerLongTermOnly:
         return []
 
     async def retrieve_memories(self, db, user_id: str, limit: int) -> list[dict]:
-        base = datetime(2026, 3, 9, 12, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 3, 9, 12, 0, 0, tzinfo=UTC)
         return [
             {
                 "text": "My favorite programming language is Python.",
@@ -62,7 +62,7 @@ class _FakeFactStore:
         pass
 
     async def get_facts(self, _user_id: str, limit: int | None = None):
-        base = datetime(2026, 3, 9, 12, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 3, 9, 12, 0, 0, tzinfo=UTC)
         # Intentionally return in stale order and with equal last_seen to verify tie-breakers.
         return [
             _FakeFact(
@@ -107,7 +107,7 @@ class TestConflictResolution(unittest.IsolatedAsyncioTestCase):
 
     async def test_newer_wins_even_if_older_has_higher_similarity_score(self):
         engine = RetrievalEngine(memory_manager=_FakeMemoryManager())
-        base = datetime(2026, 3, 9, 12, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 3, 9, 12, 0, 0, tzinfo=UTC)
         ranked = [
             {
                 "text": "My favorite programming language is Python.",
@@ -148,7 +148,7 @@ class TestConflictResolution(unittest.IsolatedAsyncioTestCase):
 
     async def test_created_timestamp_breaks_equal_timestamp_tie(self):
         engine = RetrievalEngine(memory_manager=_FakeMemoryManager())
-        base = datetime(2026, 3, 9, 12, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 3, 9, 12, 0, 0, tzinfo=UTC)
         same_ts = base.timestamp()
 
         ranked = [

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import structlog
 from pypdf import PdfReader
@@ -17,8 +17,8 @@ class DocumentEngine:
     """Handles document ingestion, parsing, chunking, and semantic indexing."""
 
     def __init__(
-        self, 
-        semantic_memory: Optional[SemanticMemory] = None,
+        self,
+        semantic_memory: SemanticMemory | None = None,
         chunk_size: int = 500,
         chunk_overlap: int = 50
     ) -> None:
@@ -30,15 +30,15 @@ class DocumentEngine:
         self,
         path: str,
         user_id: str,
-        tags: List[str] | None = None,
+        tags: list[str] | None = None,
         document_name: str | None = None,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Ingest a document: extract, chunk, and index."""
         if not os.path.exists(path):
             raise FileNotFoundError(f"Document not found at {path}")
 
         logger.info("document_ingestion_start", path=path, user_id=user_id)
-        
+
         # 1. Extract text
         text = self._extract_text(path)
         if not text:
@@ -73,18 +73,18 @@ class DocumentEngine:
         indexed_count = len(point_ids)
 
         logger.info(
-            "document_ingestion_complete", 
-            path=path, 
+            "document_ingestion_complete",
+            path=path,
             chunks_indexed=indexed_count
         )
-        
+
         return {
-            "status": "success", 
+            "status": "success",
             "chunks_indexed": indexed_count,
             "document_name": doc_name
         }
 
-    async def list_documents(self, user_id: str) -> List[Dict[str, Any]]:
+    async def list_documents(self, user_id: str) -> list[dict[str, Any]]:
         """List ingested documents and their chunk counts for a user."""
         return await self.semantic.list_documents(user_id=user_id)
 
@@ -97,11 +97,11 @@ class DocumentEngine:
     def _extract_text(self, path: str) -> str:
         """Extract text from PDF, Markdown, or Text files."""
         ext = os.path.splitext(path)[1].lower()
-        
+
         if ext == ".pdf":
             return self._extract_pdf(path)
         elif ext in [".md", ".markdown", ".txt"]:
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, encoding="utf-8") as f:
                 return f.read()
         else:
             logger.warning("unsupported_file_type", extension=ext)
@@ -121,7 +121,7 @@ class DocumentEngine:
             logger.error("pdf_extraction_failed", path=path, error=str(e))
             return ""
 
-    def _chunk_text(self, text: str) -> List[str]:
+    def _chunk_text(self, text: str) -> list[str]:
         """Split text into overlapping chunks of a specific size (character-based approx)."""
         if not text:
             return []
@@ -134,10 +134,10 @@ class DocumentEngine:
             end = start + self.chunk_size
             chunk = text[start:end]
             chunks.append(chunk)
-            
+
             # Move start forward but subtract overlap
             start += (self.chunk_size - self.chunk_overlap)
-            
+
             # Prevent infinite loop if overlap >= chunk_size
             if self.chunk_size <= self.chunk_overlap:
                 break

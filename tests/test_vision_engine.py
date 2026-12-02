@@ -3,11 +3,14 @@
 import base64
 import io
 import unittest
+
 import pytest
 
-PIL = pytest.importorskip("PIL")
-from PIL import Image
 from kimiko.services.vision_engine import VisionEngine
+
+PIL = pytest.importorskip("PIL")
+from PIL import Image  # noqa: E402
+
 
 class TestVisionEngine(unittest.TestCase):
     def setUp(self):
@@ -22,14 +25,14 @@ class TestVisionEngine(unittest.TestCase):
     def test_resize_large_image(self):
         # Create a 200x200 image
         b64_img = self.create_test_image(size=(200, 200))
-        
+
         # Process it (max size is 100x100)
         processed_b64 = self.engine.validate_and_preprocess(b64_img)
-        
+
         # Decode and check size
         img_data = base64.b64decode(processed_b64)
         img = Image.open(io.BytesIO(img_data))
-        
+
         self.assertLessEqual(img.width, 100)
         self.assertLessEqual(img.height, 100)
         self.assertEqual(img.format, "JPEG") # Should be converted to JPEG by default

@@ -399,7 +399,7 @@ class ContextServer(BaseHTTPRequestHandler):
             try:
                 if not os.path.exists(f_path):
                     return self._json_response({"error": "File not found"}, 404)
-                with open(f_path, 'r', encoding='utf-8', errors='replace') as f:
+                with open(f_path, encoding='utf-8', errors='replace') as f:
                     content = f.read(10000) # Limit to 10kb
                 self._json_response({"content": content, "path": f_path})
             except Exception as e:
@@ -465,8 +465,9 @@ class ContextServer(BaseHTTPRequestHandler):
 
         elif self.path == "/terminal/run":
             cmd = payload.get("command")
-            if not cmd: return self._json_response({"error": "No command"}, 400)
-            
+            if not cmd:
+                return self._json_response({"error": "No command"}, 400)
+
             # Logic: If it's safe (whitelisted), we can decide to run it immediately or ask.
             # For now, let's ASK for everything to be ultra-safe.
             action_id = self._queue_action("terminal", command=cmd)
@@ -492,7 +493,7 @@ class ContextServer(BaseHTTPRequestHandler):
             action = STATE["pending_action"]
             action_id = action["id"]
             result_data = None
-            
+
             if action["type"] == "terminal":
                 result = CommandExecutor.execute(action["command"])
                 result_data = {
@@ -510,14 +511,14 @@ class ContextServer(BaseHTTPRequestHandler):
                 })
                 STATE["pending_action"] = None
                 self._json_response({"success": True, "result": result})
-                
+
             elif action["type"] == "file_write":
                 success = OSFileSystem.write_file(action["path"], action["content"])
                 result_data = {"success": success}
                 STATE["action_results"][action_id] = result_data
                 STATE["pending_action"] = None
                 self._json_response({"success": success})
-                
+
             elif action["type"] == "automation":
                 executor = AutomationExecutor()
                 result = executor.execute(action["action"], action["params"])
@@ -583,7 +584,8 @@ class HotkeyManager:
                 # 1. Capture all monitors (thumbnails)
                 monitors_data = []
                 for i, mon in enumerate(sct.monitors):
-                    if i == 0: continue
+                    if i == 0:
+                        continue
                     img = sct.grab(mon)
                     monitors_data.append({
                         "id": i,
@@ -593,18 +595,18 @@ class HotkeyManager:
                         "base64": ImageProcessor.process(img, max_width=320)
                     })
                 STATE["monitors"] = monitors_data
-                
+
                 # 2. Primary Monitor Full Screenshot (for LLM)
                 primary_img = sct.grab(sct.monitors[1])
                 STATE["screenshot"] = ImageProcessor.process(primary_img)
-                
+
                 # 3. OCR & UI Tree (Primary Monitor)
                 pil_img = Image.frombytes("RGB", primary_img.size, primary_img.bgra, "raw", "BGRX")
                 try:
                     STATE["screen_details"]["visible_text"] = ScreenContextEngine.extract_text_pil(pil_img)
                 except Exception:
                     STATE["screen_details"]["visible_text"] = "[OCR Failed]"
-                
+
                 STATE["screen_details"]["ui_elements"] = ScreenContextEngine.get_ui_elements()
                 STATE["screen_details"]["active_app"] = STATE["active_window"]
 
@@ -743,11 +745,11 @@ class HotkeyManager:
         threading.Thread(target=self.insight_engine.run_forever, daemon=True).start()
         print("Proactive insight engine active")
 
-        print(f"\n╔══════════════════════════════════════════════════╗")
-        print(f"║ 🚀 Kimiko OS Assistant (Phase 8) Active          ║")
-        print(f"╚══════════════════════════════════════════════════╝")
+        print("\n╔══════════════════════════════════════════════════╗")
+        print("║ 🚀 Kimiko OS Assistant (Phase 8) Active          ║")
+        print("╚══════════════════════════════════════════════════╝")
         print(f"Hotkey: {settings.os_hotkey}")
-        print(f"Monitors detected: polling...")
+        print("Monitors detected: polling...")
         keyboard.add_hotkey(settings.os_hotkey, self.trigger)
 
         try:

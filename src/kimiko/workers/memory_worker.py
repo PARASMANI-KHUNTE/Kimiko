@@ -20,9 +20,9 @@ def summarize_conversation(self, session_id: str, request_id: str | None = None)
 async def _async_summarize(session_id: str, request_id: str | None = None) -> dict:
     """Async summarization logic."""
     from kimiko.db.redis import init_redis
-    from kimiko.services.llm import init_llm_service
-    from kimiko.memory.short_term import ShortTermMemory
     from kimiko.memory.conversation_summarizer import ConversationSummarizer
+    from kimiko.memory.short_term import ShortTermMemory
+    from kimiko.services.llm import init_llm_service
 
     # Idempotent inits; clients stay warm for subsequent tasks.
     await init_redis()
@@ -48,7 +48,7 @@ def cleanup_expired_sessions() -> dict:
 
 async def _async_cleanup() -> dict:
     """Scan for and remove orphaned session data."""
-    from kimiko.db.redis import init_redis, get_redis
+    from kimiko.db.redis import get_redis, init_redis
 
     await init_redis()
     redis = get_redis()

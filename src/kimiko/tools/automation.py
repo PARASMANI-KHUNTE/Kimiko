@@ -1,13 +1,16 @@
 """App Automation Tool — allows Kimiko to interact with applications via the OS Bridge."""
 
+from typing import Any
+
 import httpx
 from pydantic import BaseModel, Field
-from typing import Dict, Any
+
 from kimiko.tools.base import BaseTool
+
 
 class AutomationArgs(BaseModel):
     action: str = Field(..., description="The automation action to perform: 'app_open', 'app_focus', 'app_type', 'app_click'.")
-    params: Dict[str, Any] = Field(default_factory=dict, description="Parameters for the action. Example for app_open: {'path': 'notepad.exe', 'args': ''}. For app_type: {'keys': 'hello world'}. For app_click: {'title': 'Window Title', 'title_re': 'Button Text'}.")
+    params: dict[str, Any] = Field(default_factory=dict, description="Parameters for the action. Example for app_open: {'path': 'notepad.exe', 'args': ''}. For app_type: {'keys': 'hello world'}. For app_click: {'title': 'Window Title', 'title_re': 'Button Text'}.")
 
 class AppAutomationTool(BaseTool):
     def __init__(self) -> None:
@@ -21,7 +24,7 @@ class AppAutomationTool(BaseTool):
     def args_schema(self) -> type[BaseModel]:
         return AutomationArgs
 
-    async def run(self, action: str, params: Dict[str, Any]) -> str:
+    async def run(self, action: str, params: dict[str, Any]) -> str:
         from kimiko.config import get_settings
         from kimiko.tools.os_bridge import get_os_bridge_headers, poll_bridge_approval
 
@@ -58,6 +61,6 @@ class AppAutomationTool(BaseTool):
         except Exception as e:
             return f"Automation execution failed: {str(e)}"
 
-    async def execute(self, action: str, params: Dict[str, Any]) -> str:
+    async def execute(self, action: str, params: dict[str, Any]) -> str:
         """Backward-compatible alias for legacy call sites."""
         return await self.run(action=action, params=params)

@@ -60,7 +60,7 @@ LOCAL_TOKEN_LIMIT = 6000
 
 class ModelRouter:
     """Routes requests to the best available model based on intent, privacy, and token budget.
-    
+
     Phase 4 Smart Routing:
     - Privacy-sensitive tasks (personal memory) are always routed locally.
     - Token-heavy tasks can overflow to a configured remote provider.
