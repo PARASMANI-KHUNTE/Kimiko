@@ -82,8 +82,15 @@ def test_agent_steps_check_does_not_record(redis):
 def test_record_agent_step_uses_unique_member_and_limit(redis):
     asyncio.run(RateLimitManager.record_agent_step("client-1"))
     assert len(redis.calls) == 1
-    assert "ZADD" in rate_limit_module._RECORD_STEP_LUA
-    assert re.match(r"^[0-9.]+:[0-9a-f-]{36}$", redis.calls[0][5])
+    script, keys, key, cutoff, now, member, limit, ttl = redis.calls[0]
+    assert keys == 1
+    assert key == "ratelimit:agent_steps:client-1"
+    assert script == rate_limit_module._RECORD_STEP_LUA
+    assert "ZADD" in script
+    assert float(cutoff) < float(now)
+    assert re.match(r"^[0-9.]+:[0-9a-f-]{36}$", member)
+    assert int(limit) == 20
+    assert int(ttl) == 3601
 
 
 def test_token_limit_wired(monkeypatch):

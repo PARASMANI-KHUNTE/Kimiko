@@ -24,7 +24,12 @@ from kimiko.db.redis import get_redis
 
 logger = structlog.get_logger(__name__)
 
-# KEYS[1] = window key, ARGV = cutoff, score, unique member, TTL
+# KEYS[1] = window key
+# ARGV[1] = cutoff timestamp (entries <= cutoff are pruned)
+# ARGV[2] = current score (timestamp)
+# ARGV[3] = unique member ("<timestamp>:<uuid>")
+# ARGV[4] = max allowed entries in window (limit)
+# ARGV[5] = key expiry TTL in seconds
 _SLIDING_WINDOW_LUA = """
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
 local count = redis.call('ZCARD', KEYS[1])
@@ -36,23 +41,18 @@ redis.call('EXPIRE', KEYS[1], ARGV[5])
 return count + 1
 """
 
-# KEYS[1] = window key, ARGV[1] = cutoff
+# KEYS[1] = window key
+# ARGV[1] = cutoff timestamp (entries <= cutoff are pruned)
+# Note: intentionally does not call EXPIRE because this is a read-only check;
+# key TTLs are maintained by the corresponding write path (record_agent_step).
 _COUNT_WINDOW_LUA = """
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
 return redis.call('ZCARD', KEYS[1])
 """
 
-# KEYS[1] = window key, ARGV = cutoff, score, unique member, TTL, limit
-_RECORD_STEP_LUA = """
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
-local count = redis.call('ZCARD', KEYS[1])
-if count >= tonumber(ARGV[5]) then
-    return -1
-end
-redis.call('ZADD', KEYS[1], ARGV[2], ARGV[3])
-redis.call('EXPIRE', KEYS[1], ARGV[4])
-return count + 1
-"""
+# Alias to _SLIDING_WINDOW_LUA so step recording shares the exact same ARGV order:
+# (cutoff, score, unique member, limit, ttl).
+_RECORD_STEP_LUA = _SLIDING_WINDOW_LUA
 
 
 class RateLimitManager:
@@ -95,8 +95,8 @@ class RateLimitManager:
                 str(now - 3600),
                 str(now),
                 f"{now}:{uuid.uuid4()}",
-                str(3601),
                 str(settings.rate_limit_agent_steps_per_hour),
+                str(3601),
             )
         except Exception as e:
             logger.warning("rate_limit_record_error", error=str(e))
@@ -173,6 +173,11 @@ class RateLimitManager:
 
 
 async def rate_limit_middleware(request: Request) -> None:
-    """FastAPI dependency: enforces per-minute request rate limit."""
+    """FastAPI dependency: enforce per-minute RPM limit keyed by client IP.
+
+    Derives ``client_id`` from ``request.client.host`` (falling back to
+    ``"unknown"`` when client metadata is absent) and delegates to
+    :meth:`RateLimitManager.check_request_rate`.
+    """
     client_id = request.client.host if request.client else "unknown"
     await RateLimitManager.check_request_rate(client_id)
