@@ -11,7 +11,8 @@ import json
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import aclosing
 from typing import Any
 
 import structlog
@@ -415,9 +416,11 @@ class RequestOrchestrator:
         db: AsyncSession | None = None,
         request_id: str | None = None,
         disconnect_event: asyncio.Event | None = None,
-    ) -> AsyncIterator[dict[str, str]]:
+    ) -> AsyncGenerator[dict[str, str], None]:
         """Process a streaming chat request."""
         try:
+            if disconnect_event is not None and disconnect_event.is_set():
+                return
             request_id = request_id or str(uuid.uuid4())[:8]
             user_message = request.message
             session_id = request.session_id or request_id
@@ -467,6 +470,8 @@ class RequestOrchestrator:
                     else:
                         yield {"data": json.dumps(event)}
 
+                if disconnect_event is not None and disconnect_event.is_set():
+                    return
                 await self.memory.add_message(
                     session_id,
                     Message(role=Role.ASSISTANT, content=response_text),
@@ -526,16 +531,15 @@ class RequestOrchestrator:
             else:
                 await self.scheduler.schedule_chat(model)
 
-            with LLM_GENERATION_DURATION.labels(model=model).time():
-                llm = get_llm_service()
-                token_stream = llm.stream(
-                    model=model,
-                    prompt=prompt_data["prompt"],
-                    system=prompt_data["system"],
-                    images=prompt_data.get("images"),
-                    temperature=request.temperature,
-                    max_tokens=request.max_tokens,
-                )
+            llm = get_llm_service()
+            token_stream = llm.stream(
+                model=model,
+                prompt=prompt_data["prompt"],
+                system=prompt_data["system"],
+                images=prompt_data.get("images"),
+                temperature=request.temperature,
+                max_tokens=request.max_tokens,
+            )
 
             # Collect the raw tokens with a thin wrapper instead of parsing
             # every SSE frame back from JSON (which doubled JSON work per token).
@@ -546,16 +550,26 @@ class RequestOrchestrator:
                     collected_tokens.append(token)
                     yield token
 
-            async for sse_event in self.streaming_engine.stream_response(
-                _tee_tokens(token_stream), model, check_disconnected=disconnect_event
-            ):
-                yield sse_event
+            with LLM_GENERATION_DURATION.labels(model=model).time():
+                async with aclosing(token_stream):
+                    async with aclosing(
+                        self.streaming_engine.stream_response(
+                            _tee_tokens(token_stream), model, check_disconnected=disconnect_event
+                        )
+                    ) as events:
+                        async for sse_event in events:
+                            yield sse_event
+
+            if disconnect_event is not None and disconnect_event.is_set():
+                return
 
             full_response = "".join(collected_tokens)
             if full_response:
                 validated_content = await self._validate_citations(
                     full_response, retrieval_results
                 )
+                if disconnect_event is not None and disconnect_event.is_set():
+                    return
                 grounding_score = self._lexical_grounding_score(
                     validated_content, retrieval_results
                 )
@@ -577,6 +591,9 @@ class RequestOrchestrator:
                             )
                             grounding_score = 0.0
 
+                if disconnect_event is not None and disconnect_event.is_set():
+                    return
+
                 # Tokens have already been streamed; emit a post-stream metadata
                 # event so clients can apply the citation/grounding corrections.
                 yield {
@@ -591,6 +608,8 @@ class RequestOrchestrator:
                         }
                     )
                 }
+                if disconnect_event is not None and disconnect_event.is_set():
+                    return
                 await self.memory.add_message(
                     session_id,
                     Message(role=Role.ASSISTANT, content=validated_content),

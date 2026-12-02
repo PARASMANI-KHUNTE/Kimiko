@@ -7,10 +7,12 @@ Keys:
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime
 
 import structlog
+from redis.exceptions import RedisError
 
 from kimiko.config import get_settings
 from kimiko.core.observability import ACTIVE_SESSIONS, MEMORY_RETRIEVAL_DURATION
@@ -18,6 +20,8 @@ from kimiko.db.redis import get_redis
 from kimiko.models.schemas import Message, Role
 
 logger = structlog.get_logger(__name__)
+
+_SESSION_METRICS_TIMEOUT_SECONDS = 2.0
 
 
 class ShortTermMemory:
@@ -53,11 +57,6 @@ class ShortTermMemory:
         pipe.expire(key, settings.session_ttl_seconds)
         results = await pipe.execute()
         length = int(results[0])
-
-        # Count each session once, not once per message (the old code leaked the
-        # gauge upward on every message).
-        if length == 1:
-            ACTIVE_SESSIONS.inc()
 
         logger.debug("short_term_message_added", session_id=session_id, role=message.role)
         return length
@@ -127,10 +126,38 @@ class ShortTermMemory:
     async def clear_session(self, session_id: str) -> None:
         """Delete all data for a session."""
         redis = get_redis()
-        deleted = await redis.delete(
+        await redis.delete(
             self._messages_key(session_id),
             self._summary_key(session_id),
         )
-        if deleted:
-            ACTIVE_SESSIONS.dec()
         logger.info("session_cleared", session_id=session_id)
+
+    async def refresh_active_session_count(self) -> None:
+        """Count live conversation keys, including sessions created by other workers.
+
+        Redis expires message keys independently of this process. Read them at
+        scrape time instead of incrementing a gauge that cannot observe expiry.
+        SCAN can repeat keys; EXISTS also excludes keys expiring during the scan.
+        Collection is limited to two seconds so a large or unavailable Redis
+        database cannot indefinitely delay scraping unrelated metrics.
+        """
+        try:
+            redis = get_redis()
+        except RuntimeError:
+            ACTIVE_SESSIONS.set(float("nan"))
+            return
+        try:
+            async with asyncio.timeout(_SESSION_METRICS_TIMEOUT_SECONDS):
+                keys = {
+                    key
+                    async for key in redis.scan_iter(
+                        match="session:*:messages", count=1000, _type="list"
+                    )
+                }
+                count = int(await redis.exists(*keys)) if keys else 0
+        except (RedisError, TimeoutError):
+            # Keep other metrics available during Redis outages, without
+            # presenting a stale session count as a current measurement.
+            ACTIVE_SESSIONS.set(float("nan"))
+        else:
+            ACTIVE_SESSIONS.set(count)
