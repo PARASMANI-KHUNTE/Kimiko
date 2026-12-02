@@ -749,50 +749,78 @@
 
         // ── Approval Logic ──
         let currentActionToken = null;
+        let approvalInFlight = false;
+        const approveBtn = document.getElementById('approve-btn');
+        const denyBtn = document.getElementById('deny-btn');
+
+        function renderPendingActionText(container, pending) {
+            container.textContent = '';
+            let label = 'Action requested: ';
+            let detail = pending.type || 'unknown';
+            if (pending.type === 'terminal') {
+                label = 'Execute command:';
+                detail = pending.command || '';
+            } else if (pending.type === 'file_write') {
+                label = 'Write file to:';
+                detail = pending.path || '';
+            } else if (pending.type === 'automation') {
+                label = 'Automation action:';
+                detail = pending.action || '';
+            }
+            const labelEl = document.createElement('div');
+            labelEl.textContent = pending.id ? `${label} (${pending.id})` : label;
+            const codeEl = document.createElement('code');
+            codeEl.style.cssText = 'display:inline-block; margin-top:6px; background:rgba(255,255,255,0.1); padding:4px 8px; border-radius:4px; word-break:break-all;';
+            codeEl.textContent = detail;
+            container.appendChild(labelEl);
+            container.appendChild(codeEl);
+        }
+
         function checkPendingActions() {
+            if (approvalInFlight) return;
             bridgeFetch(`/approval/pending`)
                 .then(r => r.json())
                 .then(data => {
                     const overlay = document.getElementById('approval-overlay');
                     if (data.pending) {
                         currentActionToken = data.pending.confirm_token;
-                        let text = `Action requested: <br><code>${data.pending.type}</code>`;
-                        if (data.pending.type === 'terminal') {
-                            text = `Execute command: <br><code style="background:rgba(255,255,255,0.1); padding:4px; border-radius:4px;">${data.pending.command}</code>`;
-                        } else if (data.pending.type === 'file_write') {
-                            text = `Write file to: <br><code>${data.pending.path}</code>`;
-                        } else if (data.pending.type === 'automation') {
-                            text = `Automation action: <br><code>${data.pending.action}</code>`;
-                        }
-                        document.getElementById('approval-text').innerHTML = text;
+                        renderPendingActionText(document.getElementById('approval-text'), data.pending);
+                        approveBtn.disabled = false;
+                        denyBtn.disabled = false;
                         overlay.style.display = 'flex';
                     } else {
+                        currentActionToken = null;
                         overlay.style.display = 'none';
                     }
                 })
                 .catch(() => { });
         }
-        setInterval(checkPendingActions, 2000);
+        setInterval(checkPendingActions, 1500);
+        checkPendingActions();
 
-        document.getElementById('approve-btn').onclick = () => {
-            bridgeFetch(`/approval/confirm`, {
+        function submitApprovalDecision(endpoint) {
+            if (!currentActionToken || approvalInFlight) return;
+            approvalInFlight = true;
+            approveBtn.disabled = true;
+            denyBtn.disabled = true;
+            bridgeFetch(endpoint, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ confirm_token: currentActionToken })
-            }).then(() => {
-                document.getElementById('approval-overlay').style.display = 'none';
-            });
-        };
+            })
+                .then(() => {
+                    currentActionToken = null;
+                    document.getElementById('approval-overlay').style.display = 'none';
+                })
+                .finally(() => {
+                    approvalInFlight = false;
+                    approveBtn.disabled = false;
+                    denyBtn.disabled = false;
+                });
+        }
 
-        document.getElementById('deny-btn').onclick = () => {
-            bridgeFetch(`/approval/deny`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ confirm_token: currentActionToken })
-            }).then(() => {
-                document.getElementById('approval-overlay').style.display = 'none';
-            });
-        };
+        approveBtn.onclick = () => submitApprovalDecision('/approval/confirm');
+        denyBtn.onclick = () => submitApprovalDecision('/approval/deny');
 
         let activeSuggestion = null;
 

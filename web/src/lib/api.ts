@@ -151,16 +151,7 @@ type ParsedSse =
  * Older/OpenAI-compatible frames (`choices[0].delta.content`) are supported
  * too, and `[DONE]` terminates the stream.
  */
-function parseSseEvent(raw: string): ParsedSse {
-    const dataLines = raw
-        .split("\n")
-        .filter((line) => line.startsWith("data:"))
-        .map((line) => line.slice(5).replace(/^ /, ""));
-
-    if (dataLines.length === 0) return null;
-
-    const payload = dataLines.join("\n").trim();
-    if (!payload) return null;
+function parseSsePayload(payload: string): ParsedSse {
     if (payload === "[DONE]") return { done: true };
 
     try {
@@ -186,6 +177,55 @@ function parseSseEvent(raw: string): ParsedSse {
     }
 }
 
+async function* readSsePayloads(resp: Response): AsyncGenerator<string> {
+    if (!resp.body) return;
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    const extractPayloads = (raw: string): string[] => {
+        const dataLines = raw
+            .split("\n")
+            .filter((line) => line.startsWith("data:"))
+            .map((line) => line.slice(5).replace(/^ /, ""));
+        if (dataLines.length === 0) return [];
+        const payload = dataLines.join("\n").trim();
+        return payload ? [payload] : [];
+    };
+
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+
+            buffer += decoder.decode(value, { stream: true });
+            // Normalise CRLF so a single separator check covers both styles.
+            buffer = buffer.replace(/\r\n/g, "\n");
+
+            let boundary = buffer.indexOf("\n\n");
+            while (boundary !== -1) {
+                const raw = buffer.slice(0, boundary);
+                buffer = buffer.slice(boundary + 2);
+                for (const payload of extractPayloads(raw)) {
+                    yield payload;
+                }
+                boundary = buffer.indexOf("\n\n");
+            }
+        }
+
+        // Flush whichever bytes are still pending in the decoder.
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+            for (const payload of extractPayloads(buffer)) {
+                yield payload;
+            }
+        }
+    } finally {
+        reader.releaseLock();
+    }
+}
+
 export async function* streamChat(
     message: string,
     model: string = "qwen3.5:4b",
@@ -200,46 +240,12 @@ export async function* streamChat(
     });
 
     if (!resp.ok) throw new Error(await describeError(resp));
-    if (!resp.body) return;
 
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    try {
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-
-            buffer += decoder.decode(value, { stream: true });
-            // Normalise CRLF so a single separator check covers both styles.
-            buffer = buffer.replace(/\r\n/g, "\n");
-
-            // Frames are separated by a blank line. A network chunk can split a
-            // frame in half, so keep the tail buffered until the next read.
-            let boundary = buffer.indexOf("\n\n");
-            while (boundary !== -1) {
-                const raw = buffer.slice(0, boundary);
-                buffer = buffer.slice(boundary + 2);
-
-                const event = parseSseEvent(raw);
-                if (event && "done" in event) return;
-                if (event && "error" in event) throw new Error(event.error);
-                if (event && "token" in event) yield event.token;
-
-                boundary = buffer.indexOf("\n\n");
-            }
-        }
-
-        // Flush whichever bytes are still pending in the decoder.
-        buffer += decoder.decode();
-        if (buffer.trim()) {
-            const event = parseSseEvent(buffer);
-            if (event && "error" in event) throw new Error(event.error);
-            if (event && "token" in event) yield event.token;
-        }
-    } finally {
-        reader.releaseLock();
+    for await (const payload of readSsePayloads(resp)) {
+        const event = parseSsePayload(payload);
+        if (event && "done" in event) return;
+        if (event && "error" in event) throw new Error(event.error);
+        if (event && "token" in event) yield event.token;
     }
 }
 
@@ -281,6 +287,95 @@ export async function checkHealth(): Promise<{
     const resp = await fetchWithTimeout(`${API_BASE}/health`, {}, 8000);
     if (!resp.ok) throw new Error("Offline");
     return resp.json();
+}
+
+export interface PendingApproval {
+    id: string;
+    type: string;
+    status: string;
+    command?: string;
+    path?: string;
+    action?: string;
+    params?: Record<string, unknown>;
+}
+
+export type AgentStreamEvent =
+    | { event: "thought"; step?: number; data: string }
+    | { event: "tool_call"; step?: number; tool: string; input?: Record<string, unknown> }
+    | { event: "observation"; step?: number; tool?: string; data: string }
+    | { event: "answer"; data: string; steps?: string[] }
+    | { event: "error"; data: string }
+    | { event: "done" };
+
+export async function streamAgent(
+    goal: string,
+    maxSteps: number = 5,
+    onEvent: (event: AgentStreamEvent) => void,
+    signal?: AbortSignal
+): Promise<void> {
+    const resp = await fetch(`${API_BASE}/api/v1/agent/stream`, {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ goal, max_steps: maxSteps }),
+        signal,
+    });
+
+    if (!resp.ok) throw new Error(await describeError(resp));
+
+    for await (const payload of readSsePayloads(resp)) {
+        if (payload === "[DONE]") {
+            onEvent({ event: "done" });
+            return;
+        }
+        let obj: AgentStreamEvent;
+        try {
+            obj = JSON.parse(payload) as AgentStreamEvent;
+        } catch {
+            continue;
+        }
+        if (obj?.event === "error") {
+            throw new Error(typeof obj.data === "string" ? obj.data : "Agent stream error");
+        }
+        if (obj?.event) {
+            onEvent(obj);
+            if (obj.event === "done") return;
+        }
+    }
+}
+
+export async function getPendingApproval(): Promise<{
+    pending: PendingApproval | null;
+    bridge_available: boolean;
+}> {
+    try {
+        const resp = await fetchWithTimeout(
+            `${API_BASE}/api/v1/agent/approvals/pending`,
+            { headers: JSON_HEADERS },
+            5000
+        );
+        if (!resp.ok) return { pending: null, bridge_available: false };
+        return resp.json();
+    } catch {
+        return { pending: null, bridge_available: false };
+    }
+}
+
+export async function confirmApproval(actionId: string): Promise<void> {
+    const resp = await fetchWithTimeout(`${API_BASE}/api/v1/agent/approvals/confirm`, {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ action_id: actionId }),
+    });
+    if (!resp.ok) throw new Error(await describeError(resp));
+}
+
+export async function denyApproval(actionId: string): Promise<void> {
+    const resp = await fetchWithTimeout(`${API_BASE}/api/v1/agent/approvals/deny`, {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ action_id: actionId }),
+    });
+    if (!resp.ok) throw new Error(await describeError(resp));
 }
 
 export async function runAgent(

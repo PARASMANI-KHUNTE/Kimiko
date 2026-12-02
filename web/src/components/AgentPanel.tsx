@@ -1,7 +1,14 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
-import { runAgent } from "@/lib/api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+    AgentStreamEvent,
+    PendingApproval,
+    confirmApproval,
+    denyApproval,
+    getPendingApproval,
+    streamAgent,
+} from "@/lib/api";
 import PageHeader from "@/components/PageHeader";
 
 const EXAMPLES = [
@@ -10,12 +17,64 @@ const EXAMPLES = [
     "Check the weather and suggest what to wear",
 ];
 
+interface LiveStep {
+    kind: "thought" | "tool_call" | "observation";
+    step?: number;
+    tool?: string;
+    text: string;
+}
+
+function formatApprovalSummary(pending: PendingApproval): string {
+    if (pending.type === "terminal" && pending.command) {
+        return `Run terminal command: ${pending.command}`;
+    }
+    if (pending.type === "file_write" && pending.path) {
+        return `Write file: ${pending.path}`;
+    }
+    if (pending.type === "automation" && pending.action) {
+        return `Automation action: ${pending.action}`;
+    }
+    return `Action: ${pending.type}`;
+}
+
 export default function AgentPanel() {
     const [goal, setGoal] = useState("");
     const [loading, setLoading] = useState(false);
-    const [result, setResult] = useState<{ answer: string; steps: string[] } | null>(null);
+    const [liveSteps, setLiveSteps] = useState<LiveStep[]>([]);
+    const [answer, setAnswer] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
+    const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
+    const [approvalBusy, setApprovalBusy] = useState(false);
     const abortRef = useRef<AbortController | null>(null);
+
+    const refreshApproval = useCallback(async () => {
+        const res = await getPendingApproval();
+        setPendingApproval(res.pending);
+    }, []);
+
+    useEffect(() => {
+        refreshApproval();
+        const intervalMs = loading ? 1200 : 4000;
+        const timer = setInterval(refreshApproval, intervalMs);
+        return () => clearInterval(timer);
+    }, [loading, refreshApproval]);
+
+    const handleDecision = async (approve: boolean) => {
+        if (!pendingApproval || approvalBusy) return;
+        setApprovalBusy(true);
+        try {
+            if (approve) {
+                await confirmApproval(pendingApproval.id);
+            } else {
+                await denyApproval(pendingApproval.id);
+            }
+            setPendingApproval(null);
+        } catch (e) {
+            setError(e instanceof Error ? e.message : "Failed to submit approval decision.");
+        } finally {
+            setApprovalBusy(false);
+        }
+    };
 
     const run = useCallback(async (raw: string) => {
         const prompt = raw.trim();
@@ -23,17 +82,50 @@ export default function AgentPanel() {
 
         setLoading(true);
         setError(null);
-        setResult(null);
+        setLiveSteps([]);
+        setAnswer(null);
 
         const controller = new AbortController();
         abortRef.current = controller;
 
         try {
-            const data = await runAgent(prompt, 5, controller.signal);
-            setResult({
-                answer: data.answer,
-                steps: Array.isArray(data.steps) ? data.steps : [],
-            });
+            await streamAgent(
+                prompt,
+                5,
+                (ev: AgentStreamEvent) => {
+                    if (ev.event === "thought") {
+                        setLiveSteps((prev) => [
+                            ...prev,
+                            { kind: "thought", step: ev.step, text: ev.data },
+                        ]);
+                    } else if (ev.event === "tool_call") {
+                        const inputStr = ev.input ? JSON.stringify(ev.input) : "{}";
+                        setLiveSteps((prev) => [
+                            ...prev,
+                            {
+                                kind: "tool_call",
+                                step: ev.step,
+                                tool: ev.tool,
+                                text: `${ev.tool}(${inputStr})`,
+                            },
+                        ]);
+                        void refreshApproval();
+                    } else if (ev.event === "observation") {
+                        setLiveSteps((prev) => [
+                            ...prev,
+                            {
+                                kind: "observation",
+                                step: ev.step,
+                                tool: ev.tool,
+                                text: ev.data,
+                            },
+                        ]);
+                    } else if (ev.event === "answer") {
+                        setAnswer(ev.data);
+                    }
+                },
+                controller.signal
+            );
         } catch (e) {
             if (!controller.signal.aborted) {
                 setError(e instanceof Error ? e.message : "The agent could not complete this task.");
@@ -41,18 +133,20 @@ export default function AgentPanel() {
         } finally {
             setLoading(false);
             abortRef.current = null;
+            void refreshApproval();
         }
-    }, [loading]);
+    }, [loading, refreshApproval]);
 
     const handleStop = () => abortRef.current?.abort();
+    const hasOutput = liveSteps.length > 0 || answer !== null;
 
     return (
         <div className="flex flex-col h-full bg-[var(--bg-primary)] text-[var(--text-primary)]">
             <PageHeader
                 icon="🤖"
                 title="Agent Task Runner"
-                subtitle="Multi-step reasoning with tools"
-                badge={<span className="badge badge-accent">Beta</span>}
+                subtitle="Live streaming multi-step reasoning with tools"
+                badge={<span className="badge badge-accent">Live SSE</span>}
             />
 
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
@@ -98,7 +192,7 @@ export default function AgentPanel() {
                         )}
                     </div>
 
-                    {!result && !loading && (
+                    {!hasOutput && !loading && (
                         <div className="flex flex-wrap gap-2 pt-1">
                             {EXAMPLES.map((ex) => (
                                 <button
@@ -113,6 +207,39 @@ export default function AgentPanel() {
                         </div>
                     )}
                 </div>
+
+                {/* Human-in-the-Loop OS Approval Banner */}
+                {pendingApproval && (
+                    <div className="card-elevated p-4 border-[var(--warning)] bg-[var(--bg-card)] space-y-3 animate-fade-in">
+                        <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold uppercase tracking-wider text-[var(--warning)]">
+                                🛡️ Action Approval Required ({pendingApproval.id})
+                            </span>
+                            <span className="badge badge-accent">{pendingApproval.type}</span>
+                        </div>
+                        <p className="text-sm font-mono text-[var(--text-primary)] break-all bg-[var(--bg-primary)] rounded-lg px-3 py-2 border border-[var(--border)]">
+                            {formatApprovalSummary(pendingApproval)}
+                        </p>
+                        <div className="flex gap-3">
+                            <button
+                                type="button"
+                                disabled={approvalBusy}
+                                onClick={() => handleDecision(true)}
+                                className="btn-primary px-4 py-2 text-xs"
+                            >
+                                {approvalBusy ? "Submitting..." : "Approve"}
+                            </button>
+                            <button
+                                type="button"
+                                disabled={approvalBusy}
+                                onClick={() => handleDecision(false)}
+                                className="btn-danger px-4 py-2 text-xs"
+                            >
+                                Deny
+                            </button>
+                        </div>
+                    </div>
+                )}
 
                 {error && (
                     <div className="flex items-start gap-3 rounded-lg border border-[var(--error)]/40 bg-[var(--error)]/10 px-3 py-2.5 animate-fade-in">
@@ -131,54 +258,52 @@ export default function AgentPanel() {
                     </div>
                 )}
 
-                {/* Results */}
-                {loading && (
+                {/* Live Reasoning Trace */}
+                {liveSteps.length > 0 && (
+                    <div className="space-y-3 animate-fade-up">
+                        <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                            Reasoning Trace ({liveSteps.length}{" "}
+                            {liveSteps.length === 1 ? "event" : "events"})
+                        </h3>
+                        <div className="space-y-2">
+                            {liveSteps.map((step, i) => (
+                                <div
+                                    key={i}
+                                    className="card p-4 flex gap-4 animate-fade-up"
+                                    style={{ animationDelay: `${Math.min(i, 8) * 30}ms` }}
+                                >
+                                    <span className="text-[var(--accent)] font-mono font-bold text-xs shrink-0 uppercase">
+                                        {step.step ? `S${step.step} · ` : ""}
+                                        {step.kind.replace("_", " ")}
+                                    </span>
+                                    <p className="text-sm text-[var(--text-secondary)] leading-relaxed flex-1 whitespace-pre-wrap break-words font-mono">
+                                        {step.text}
+                                    </p>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                )}
+
+                {loading && liveSteps.length === 0 && (
                     <div className="space-y-4 animate-fade-in" aria-label="Running agent">
                         <div className="skeleton h-4 w-1/4" />
                         <div className="space-y-3">
                             <div className="skeleton h-16 rounded-xl" />
                             <div className="skeleton h-16 rounded-xl" />
-                            <div className="skeleton h-24 rounded-xl" />
                         </div>
                     </div>
                 )}
 
-                {result && (
-                    <div className="space-y-6 animate-fade-up">
-                        {/* Steps Trace */}
-                        {result.steps.length > 0 && (
-                            <div className="space-y-3">
-                                <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                    Reasoning Trace ({result.steps.length}{" "}
-                                    {result.steps.length === 1 ? "step" : "steps"})
-                                </h3>
-                                <div className="space-y-2">
-                                    {result.steps.map((step, i) => (
-                                        <div
-                                            key={i}
-                                            className="card p-4 flex gap-4 animate-fade-up"
-                                            style={{ animationDelay: `${Math.min(i, 8) * 40}ms` }}
-                                        >
-                                            <span className="text-[var(--accent)] font-mono font-bold text-xs shrink-0">
-                                                STEP {i + 1}
-                                            </span>
-                                            <p className="text-sm text-[var(--text-secondary)] leading-relaxed flex-1 whitespace-pre-wrap break-words">
-                                                {step}
-                                            </p>
-                                        </div>
-                                    ))}
-                                </div>
-                            </div>
-                        )}
-
-                        {/* Final Answer */}
+                {answer !== null && (
+                    <div className="space-y-4 animate-fade-up">
                         <div className="space-y-3">
                             <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                                 Final Conclusion
                             </h3>
                             <div className="card-elevated p-5 sm:p-6 border-[var(--accent)]">
                                 <p className="text-sm text-[var(--text-primary)] leading-relaxed whitespace-pre-wrap break-words">
-                                    {result.answer}
+                                    {answer}
                                 </p>
                             </div>
                         </div>
@@ -186,7 +311,8 @@ export default function AgentPanel() {
                         <button
                             type="button"
                             onClick={() => {
-                                setResult(null);
+                                setLiveSteps([]);
+                                setAnswer(null);
                                 setGoal("");
                             }}
                             className="btn-secondary text-sm px-4 py-2"
@@ -196,7 +322,7 @@ export default function AgentPanel() {
                     </div>
                 )}
 
-                {!loading && !result && !error && (
+                {!loading && !hasOutput && !error && (
                     <div className="flex flex-col items-center justify-center py-12 text-center">
                         <div
                             aria-hidden="true"
@@ -208,7 +334,7 @@ export default function AgentPanel() {
                             Ready to run tasks
                         </h3>
                         <p className="text-[var(--text-muted)] text-sm max-w-md">
-                            Enter a goal above and click Run Agent to start multi-step reasoning.
+                            Enter a goal above and click Run Agent to stream reasoning steps live.
                         </p>
                     </div>
                 )}

@@ -38,39 +38,54 @@ class OSFileSystemTool(BaseTool):
 
     async def run(self, action: str, path: str, content: Optional[str] = None) -> Any:
         from kimiko.config import get_settings
+        from kimiko.tools.os_bridge import get_os_bridge_headers, poll_bridge_approval
+
         os_bridge_url = get_settings().os_bridge_url
         base_url = f"{os_bridge_url}/files"
-        
+        headers = get_os_bridge_headers()
+
         async with httpx.AsyncClient(timeout=30.0) as client:
             if action == "list":
-                resp = await client.get(f"{base_url}/list", params={"path": path})
+                resp = await client.get(
+                    f"{base_url}/list", params={"path": path}, headers=headers
+                )
                 if resp.status_code == 200:
                     data = resp.json()
                     items = data.get("items", [])
                     return "\n".join([f"[{'DIR' if i['is_dir'] else 'FILE'}] {i['name']}" for i in items])
                 return f"Error listing directory: {resp.text}"
-            
+
             elif action == "read":
-                resp = await client.get(f"{base_url}/read", params={"path": path})
+                resp = await client.get(
+                    f"{base_url}/read", params={"path": path}, headers=headers
+                )
                 if resp.status_code == 200:
                     return resp.json().get("content", "")
                 return f"Error reading file: {resp.text}"
-            
+
             elif action == "write":
-                resp = await client.post(f"{base_url}/write", json={"path": path, "content": content})
+                resp = await client.post(
+                    f"{base_url}/write",
+                    json={"path": path, "content": content},
+                    headers=headers,
+                )
                 if resp.status_code == 200:
                     action_id = resp.json().get("action_id")
-                    # Poll for completion
-                    import asyncio
-                    for _ in range(60):
-                        await asyncio.sleep(2)
-                        check = await client.get(f"{os_bridge_url}/approval/pending")
-                        if not check.json().get("pending"):
-                            # Check result
-                            res_resp = await client.get(f"{os_bridge_url}/approval/result/{action_id}")
-                            if res_resp.status_code == 200:
-                                return "File write successful." if res_resp.json().get("success") else "File write denied or failed."
-                            return f"Action {action_id} completed."
+                    outcome, payload = await poll_bridge_approval(
+                        client, os_bridge_url, action_id, headers
+                    )
+                    if outcome == "completed" and payload is not None:
+                        return (
+                            "File write successful."
+                            if payload.get("success")
+                            else "File write denied or failed."
+                        )
+                    if outcome == "denied":
+                        return "File write denied by user."
+                    if outcome == "missing_result":
+                        return f"Action {action_id} completed."
+                    if outcome == "error" and payload is not None:
+                        return f"Error polling host bridge: HTTP {payload.get('status_code')}"
                     return f"Action {action_id} timed out."
                 return f"Error: {resp.text}"
 
