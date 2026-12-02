@@ -124,9 +124,13 @@ async def search_memories(
 ) -> list[dict]:
     """Semantic search across memories."""
     request_id = structlog.contextvars.get_contextvars().get("request_id")
-    return await orchestrator.memory.search(
-        query=body.query, user_id=body.user_id, top_k=body.top_k, request_id=request_id
+    results = await orchestrator.memory.search(
+        query=body.query,
+        user_id=resolve_user_id(body.user_id),
+        top_k=body.top_k,
+        request_id=request_id,
     )
+    return [{"source": item.get("source", "semantic"), **item} for item in results]
 
 
 @router.delete("/{memory_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -1,4 +1,4 @@
-"""Document endpoint — POST /v1/documents/upload."""
+"""Document endpoint — upload, list, and delete ingested RAG documents."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import os
 import re
 import shutil
 import tempfile
-from typing import Optional
+from typing import Any, Optional
 
 import structlog
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, s
 from kimiko.api.deps import get_orchestrator
 from kimiko.api.middleware.auth import verify_api_key
 from kimiko.core.orchestrator import RequestOrchestrator
+from kimiko.db.bootstrap import resolve_user_id
 from kimiko.models.schemas import DocumentIngestResponse
 
 router = APIRouter(prefix="/documents", tags=["documents"])
@@ -26,6 +27,44 @@ def _safe_display_name(filename: str | None) -> str:
     name = os.path.basename(filename or "upload")
     name = re.sub(r"[^A-Za-z0-9._ -]", "_", name).strip(" .")
     return name[:128] or "upload"
+
+
+@router.get("")
+async def list_documents(
+    user_id: str = "default",
+    orchestrator: RequestOrchestrator = Depends(get_orchestrator),
+    _auth: dict = Depends(verify_api_key),
+) -> dict[str, Any]:
+    """List ingested documents and chunk counts for a user."""
+    resolved = resolve_user_id(user_id)
+    try:
+        docs = await orchestrator.document_engine.list_documents(resolved)
+        return {"documents": docs}
+    except Exception as e:
+        logger.warning("document_list_failed", error=str(e))
+        return {"documents": []}
+
+
+@router.delete("/{document_name}")
+async def delete_document(
+    document_name: str,
+    user_id: str = "default",
+    orchestrator: RequestOrchestrator = Depends(get_orchestrator),
+    _auth: dict = Depends(verify_api_key),
+) -> dict[str, Any]:
+    """Delete all indexed chunks for a document."""
+    resolved = resolve_user_id(user_id)
+    deleted = await orchestrator.document_engine.delete_document(resolved, document_name)
+    if deleted == 0:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Document '{document_name}' not found.",
+        )
+    return {
+        "status": "deleted",
+        "document_name": document_name,
+        "chunks_deleted": deleted,
+    }
 
 
 @router.post("/upload", response_model=DocumentIngestResponse)
@@ -61,12 +100,12 @@ async def upload_document(
             shutil.copyfileobj(file.file, buffer)
 
         # Parse tags
-        tag_list = [t.strip() for t in tags.split(",")] if tags else []
+        tag_list = [t.strip() for t in tags.split(",") if t.strip()] if tags else []
 
         # Ingest
         result = await orchestrator.document_engine.ingest(
             path=temp_path,
-            user_id=user_id,
+            user_id=resolve_user_id(user_id),
             tags=tag_list,
             document_name=document_name,
         )

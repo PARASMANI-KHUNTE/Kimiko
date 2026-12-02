@@ -19,6 +19,9 @@ from kimiko.memory.document_engine import DocumentEngine
 class FakeDocumentEngine:
     def __init__(self):
         self.messages = []
+        self.docs = [
+            {"document_name": "notes.md", "chunk_count": 3, "tags": ["work"], "uploaded_at": 100.0}
+        ]
 
     async def ingest(self, **kwargs):
         self.messages.append(kwargs)
@@ -27,6 +30,14 @@ class FakeDocumentEngine:
             "document_name": kwargs.get("document_name", "unknown"),
             "chunks_indexed": 1,
         }
+
+    async def list_documents(self, user_id: str):
+        return list(self.docs)
+
+    async def delete_document(self, user_id: str, document_name: str) -> int:
+        before = len(self.docs)
+        self.docs = [d for d in self.docs if d["document_name"] != document_name]
+        return 3 if len(self.docs) < before else 0
 
 
 @pytest.fixture()
@@ -110,3 +121,72 @@ async def test_ingest_uses_supplied_display_name(tmp_path):
     )
 
     assert result["document_name"] == "../../config.txt"
+
+
+def test_list_and_delete_documents_endpoints(client):
+    test_client, _engine = client
+
+    list_resp = test_client.get("/documents?user_id=default")
+    assert list_resp.status_code == 200
+    assert list_resp.json()["documents"] == [
+        {"document_name": "notes.md", "chunk_count": 3, "tags": ["work"], "uploaded_at": 100.0}
+    ]
+
+    del_resp = test_client.delete("/documents/notes.md?user_id=default")
+    assert del_resp.status_code == 200
+    assert del_resp.json() == {
+        "status": "deleted",
+        "document_name": "notes.md",
+        "chunks_deleted": 3,
+    }
+
+    missing_resp = test_client.delete("/documents/missing.md?user_id=default")
+    assert missing_resp.status_code == 404
+
+
+@pytest.mark.asyncio()
+async def test_semantic_memory_list_and_delete_documents(monkeypatch):
+    from kimiko.memory import semantic as semantic_module
+
+    points = [
+        SimpleNamespace(
+            id="p1",
+            payload={"source": "a.pdf", "tags": ["document", "a.pdf", "spec"], "timestamp": 10.0},
+        ),
+        SimpleNamespace(
+            id="p2",
+            payload={"source": "a.pdf", "tags": ["document", "a.pdf", "spec"], "timestamp": 12.0},
+        ),
+        SimpleNamespace(
+            id="p3",
+            payload={"source": "b.txt", "tags": ["document", "b.txt"], "timestamp": 20.0},
+        ),
+    ]
+
+    class FakeQdrant:
+        def __init__(self):
+            self.deleted = []
+
+        async def scroll(self, **kwargs):
+            return points, None
+
+        async def delete(self, **kwargs):
+            self.deleted.append(kwargs["points_selector"])
+
+    fake_qdrant = FakeQdrant()
+    monkeypatch.setattr(semantic_module, "get_qdrant", lambda: fake_qdrant)
+    monkeypatch.setattr(
+        semantic_module,
+        "get_settings",
+        lambda: SimpleNamespace(qdrant_collection="memories"),
+    )
+
+    sm = semantic_module.SemanticMemory()
+    docs = await sm.list_documents("u1")
+    assert [d["document_name"] for d in docs] == ["b.txt", "a.pdf"]
+    assert docs[1]["chunk_count"] == 2
+    assert docs[1]["tags"] == ["spec"]
+
+    deleted = await sm.delete_document("u1", "a.pdf")
+    assert deleted == 3
+    assert fake_qdrant.deleted == [["p1", "p2", "p3"]]
