@@ -32,9 +32,44 @@ export interface ModelEntry {
 }
 
 export interface Fact {
+    id?: string;
     category: string;
     fact: string;
     confidence: number;
+    importance?: number;
+    source?: string;
+}
+
+export interface MemoryItem {
+    id: string;
+    user_id: string;
+    text: string;
+    tags: string[];
+    memory_type: string;
+    importance: number;
+    created_at: string;
+}
+
+export interface SemanticSearchResult {
+    text: string;
+    score: number;
+    point_id: string;
+    source?: string;
+    metadata: {
+        tags?: string[];
+        type?: string;
+        timestamp?: number;
+        importance?: number;
+        source?: string | null;
+        memory_id?: string | null;
+    };
+}
+
+export interface DocumentRecord {
+    document_name: string;
+    chunk_count: number;
+    tags: string[];
+    uploaded_at: number | null;
 }
 
 export interface Plugin {
@@ -127,6 +162,107 @@ export async function getFacts(userId: string = "default"): Promise<Fact[]> {
     if (!resp.ok) throw new Error(await describeError(resp));
     const data = await resp.json();
     return Array.isArray(data.facts) ? (data.facts as Fact[]) : [];
+}
+
+export async function getMemories(
+    userId: string = "default",
+    memoryType?: string,
+    limit: number = 50
+): Promise<MemoryItem[]> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (memoryType) params.set("memory_type", memoryType);
+    const resp = await fetchWithTimeout(
+        `${API_BASE}/api/v1/memory/${encodeURIComponent(userId)}?${params.toString()}`,
+        { headers: JSON_HEADERS }
+    );
+    if (!resp.ok) throw new Error(await describeError(resp));
+    const data = await resp.json();
+    return Array.isArray(data) ? (data as MemoryItem[]) : [];
+}
+
+export async function createMemory(payload: {
+    user_id?: string;
+    text: string;
+    tags?: string[];
+    memory_type?: string;
+    importance?: number;
+}): Promise<{ id: string; status: string }> {
+    const resp = await fetchWithTimeout(`${API_BASE}/api/v1/memory`, {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({
+            user_id: payload.user_id ?? "default",
+            text: payload.text,
+            tags: payload.tags ?? [],
+            memory_type: payload.memory_type ?? "general",
+            importance: payload.importance ?? 0.7,
+        }),
+    });
+    if (!resp.ok) throw new Error(await describeError(resp));
+    return resp.json();
+}
+
+export async function deleteMemory(memoryId: string): Promise<void> {
+    const resp = await fetchWithTimeout(
+        `${API_BASE}/api/v1/memory/${encodeURIComponent(memoryId)}`,
+        { method: "DELETE", headers: JSON_HEADERS }
+    );
+    if (!resp.ok) throw new Error(await describeError(resp));
+}
+
+export async function searchMemories(
+    query: string,
+    userId: string = "default",
+    topK: number = 10
+): Promise<SemanticSearchResult[]> {
+    const resp = await fetchWithTimeout(`${API_BASE}/api/v1/memory/search`, {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ user_id: userId, query, top_k: topK }),
+    });
+    if (!resp.ok) throw new Error(await describeError(resp));
+    const data = await resp.json();
+    return Array.isArray(data) ? (data as SemanticSearchResult[]) : [];
+}
+
+export async function listDocuments(userId: string = "default"): Promise<DocumentRecord[]> {
+    const resp = await fetchWithTimeout(
+        `${API_BASE}/api/v1/documents?user_id=${encodeURIComponent(userId)}`,
+        { headers: JSON_HEADERS }
+    );
+    if (!resp.ok) throw new Error(await describeError(resp));
+    const data = await resp.json();
+    return Array.isArray(data.documents) ? (data.documents as DocumentRecord[]) : [];
+}
+
+export async function uploadDocument(
+    file: File,
+    tags?: string,
+    userId: string = "default"
+): Promise<{ status: string; document_name: string; chunks_indexed: number }> {
+    const form = new FormData();
+    form.append("user_id", userId);
+    form.append("file", file);
+    if (tags && tags.trim()) form.append("tags", tags.trim());
+    const resp = await fetchWithTimeout(
+        `${API_BASE}/api/v1/documents/upload`,
+        { method: "POST", body: form },
+        60_000
+    );
+    if (!resp.ok) throw new Error(await describeError(resp));
+    return resp.json();
+}
+
+export async function deleteDocument(
+    documentName: string,
+    userId: string = "default"
+): Promise<{ status: string; document_name: string; chunks_deleted: number }> {
+    const resp = await fetchWithTimeout(
+        `${API_BASE}/api/v1/documents/${encodeURIComponent(documentName)}?user_id=${encodeURIComponent(userId)}`,
+        { method: "DELETE", headers: JSON_HEADERS }
+    );
+    if (!resp.ok) throw new Error(await describeError(resp));
+    return resp.json();
 }
 
 export async function getPlugins(): Promise<Plugin[]> {

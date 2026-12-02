@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from typing import Any
 
 import structlog
 from qdrant_client.models import (
@@ -200,6 +201,7 @@ class SemanticMemory:
             formatted.append({
                 "text": hit.payload.get("text", ""),
                 "score": hit.score,
+                "source": "semantic",
                 "metadata": {
                     "tags": hit.payload.get("tags", []),
                     "type": hit.payload.get("type", "general"),
@@ -207,6 +209,8 @@ class SemanticMemory:
                     "created_timestamp": hit.payload.get("created_timestamp"),
                     "user_id": hit.payload.get("user_id", ""),
                     "importance": hit.payload.get("importance", 0.5),
+                    "source": hit.payload.get("source"),
+                    "memory_id": hit.payload.get("memory_id"),
                 },
                 "point_id": hit.id,
             })
@@ -220,6 +224,101 @@ class SemanticMemory:
         )
 
         return formatted
+
+    async def _scroll_user_documents(
+        self,
+        user_id: str,
+        document_name: str | None = None,
+        with_payload: bool = True,
+    ) -> list[Any]:
+        """Scroll all Qdrant points for document chunks owned by ``user_id``."""
+        settings = get_settings()
+        qdrant = get_qdrant()
+        conditions = [
+            FieldCondition(key="user_id", match=MatchValue(value=user_id)),
+            FieldCondition(key="type", match=MatchValue(value="document")),
+        ]
+        if document_name is not None:
+            conditions.append(
+                FieldCondition(key="source", match=MatchValue(value=document_name))
+            )
+
+        collected: list[Any] = []
+        offset = None
+        while True:
+            records, offset = await qdrant.scroll(
+                collection_name=settings.qdrant_collection,
+                scroll_filter=Filter(must=conditions),
+                limit=500,
+                offset=offset,
+                with_payload=with_payload,
+                with_vectors=False,
+            )
+            collected.extend(records)
+            if offset is None:
+                break
+        return collected
+
+    async def list_documents(self, user_id: str) -> list[dict]:
+        """Aggregate indexed document chunks per document name for a user."""
+        records = await self._scroll_user_documents(user_id=user_id, with_payload=True)
+        grouped: dict[str, dict] = {}
+        for point in records:
+            payload = point.payload or {}
+            doc_name = payload.get("source") or "unnamed"
+            entry = grouped.setdefault(
+                doc_name,
+                {
+                    "document_name": doc_name,
+                    "chunk_count": 0,
+                    "tags": set(),
+                    "uploaded_at": None,
+                },
+            )
+            entry["chunk_count"] += 1
+            for tag in payload.get("tags") or []:
+                if tag not in ("document", doc_name):
+                    entry["tags"].add(tag)
+            ts = payload.get("timestamp")
+            if isinstance(ts, (int, float)) and (
+                entry["uploaded_at"] is None or ts > entry["uploaded_at"]
+            ):
+                entry["uploaded_at"] = ts
+
+        docs = [
+            {
+                "document_name": item["document_name"],
+                "chunk_count": item["chunk_count"],
+                "tags": sorted(item["tags"]),
+                "uploaded_at": item["uploaded_at"],
+            }
+            for item in grouped.values()
+        ]
+        docs.sort(key=lambda d: d["uploaded_at"] or 0, reverse=True)
+        return docs
+
+    async def delete_document(self, user_id: str, document_name: str) -> int:
+        """Delete all Qdrant chunks belonging to ``document_name`` for ``user_id``."""
+        records = await self._scroll_user_documents(
+            user_id=user_id, document_name=document_name, with_payload=False
+        )
+        point_ids = [str(point.id) for point in records]
+        if not point_ids:
+            return 0
+
+        settings = get_settings()
+        qdrant = get_qdrant()
+        await qdrant.delete(
+            collection_name=settings.qdrant_collection,
+            points_selector=point_ids,
+        )
+        logger.info(
+            "document_deleted",
+            user_id=user_id,
+            document_name=document_name,
+            chunks_deleted=len(point_ids),
+        )
+        return len(point_ids)
 
     async def delete(self, point_id: str) -> None:
         """Delete a vector point by ID."""

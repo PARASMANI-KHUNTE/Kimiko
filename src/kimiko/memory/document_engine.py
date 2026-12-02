@@ -84,6 +84,16 @@ class DocumentEngine:
             "document_name": doc_name
         }
 
+    async def list_documents(self, user_id: str) -> List[Dict[str, Any]]:
+        """List ingested documents and their chunk counts for a user."""
+        return await self.semantic.list_documents(user_id=user_id)
+
+    async def delete_document(self, user_id: str, document_name: str) -> int:
+        """Remove all indexed chunks for a document."""
+        return await self.semantic.delete_document(
+            user_id=user_id, document_name=document_name
+        )
+
     def _extract_text(self, path: str) -> str:
         """Extract text from PDF, Markdown, or Text files."""
         ext = os.path.splitext(path)[1].lower()
