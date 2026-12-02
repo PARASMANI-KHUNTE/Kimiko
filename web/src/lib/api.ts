@@ -32,9 +32,44 @@ export interface ModelEntry {
 }
 
 export interface Fact {
+    id?: string;
     category: string;
     fact: string;
     confidence: number;
+    importance?: number;
+    source?: string;
+}
+
+export interface MemoryItem {
+    id: string;
+    user_id: string;
+    text: string;
+    tags: string[];
+    memory_type: string;
+    importance: number;
+    created_at: string;
+}
+
+export interface SemanticSearchResult {
+    text: string;
+    score: number;
+    point_id: string;
+    source?: string;
+    metadata: {
+        tags?: string[];
+        type?: string;
+        timestamp?: number;
+        importance?: number;
+        source?: string | null;
+        memory_id?: string | null;
+    };
+}
+
+export interface DocumentRecord {
+    document_name: string;
+    chunk_count: number;
+    tags: string[];
+    uploaded_at: number | null;
 }
 
 export interface Plugin {
@@ -141,6 +176,107 @@ export async function getFacts(userId: string = "default"): Promise<Fact[]> {
     return Array.isArray(data.facts) ? (data.facts as Fact[]) : [];
 }
 
+export async function getMemories(
+    userId: string = "default",
+    memoryType?: string,
+    limit: number = 50
+): Promise<MemoryItem[]> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (memoryType) params.set("memory_type", memoryType);
+    const resp = await fetchWithTimeout(
+        `${API_BASE}/api/v1/memory/${encodeURIComponent(userId)}?${params.toString()}`,
+        { headers: JSON_HEADERS }
+    );
+    if (!resp.ok) throw new Error(await describeError(resp));
+    const data = await resp.json();
+    return Array.isArray(data) ? (data as MemoryItem[]) : [];
+}
+
+export async function createMemory(payload: {
+    user_id?: string;
+    text: string;
+    tags?: string[];
+    memory_type?: string;
+    importance?: number;
+}): Promise<{ id: string; status: string }> {
+    const resp = await fetchWithTimeout(`${API_BASE}/api/v1/memory`, {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({
+            user_id: payload.user_id ?? "default",
+            text: payload.text,
+            tags: payload.tags ?? [],
+            memory_type: payload.memory_type ?? "general",
+            importance: payload.importance ?? 0.7,
+        }),
+    });
+    if (!resp.ok) throw new Error(await describeError(resp));
+    return resp.json();
+}
+
+export async function deleteMemory(memoryId: string): Promise<void> {
+    const resp = await fetchWithTimeout(
+        `${API_BASE}/api/v1/memory/${encodeURIComponent(memoryId)}`,
+        { method: "DELETE", headers: JSON_HEADERS }
+    );
+    if (!resp.ok) throw new Error(await describeError(resp));
+}
+
+export async function searchMemories(
+    query: string,
+    userId: string = "default",
+    topK: number = 10
+): Promise<SemanticSearchResult[]> {
+    const resp = await fetchWithTimeout(`${API_BASE}/api/v1/memory/search`, {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ user_id: userId, query, top_k: topK }),
+    });
+    if (!resp.ok) throw new Error(await describeError(resp));
+    const data = await resp.json();
+    return Array.isArray(data) ? (data as SemanticSearchResult[]) : [];
+}
+
+export async function listDocuments(userId: string = "default"): Promise<DocumentRecord[]> {
+    const resp = await fetchWithTimeout(
+        `${API_BASE}/api/v1/documents?user_id=${encodeURIComponent(userId)}`,
+        { headers: JSON_HEADERS }
+    );
+    if (!resp.ok) throw new Error(await describeError(resp));
+    const data = await resp.json();
+    return Array.isArray(data.documents) ? (data.documents as DocumentRecord[]) : [];
+}
+
+export async function uploadDocument(
+    file: File,
+    tags?: string,
+    userId: string = "default"
+): Promise<{ status: string; document_name: string; chunks_indexed: number }> {
+    const form = new FormData();
+    form.append("user_id", userId);
+    form.append("file", file);
+    if (tags && tags.trim()) form.append("tags", tags.trim());
+    const resp = await fetchWithTimeout(
+        `${API_BASE}/api/v1/documents/upload`,
+        { method: "POST", body: form },
+        60_000
+    );
+    if (!resp.ok) throw new Error(await describeError(resp));
+    return resp.json();
+}
+
+export async function deleteDocument(
+    documentName: string,
+    userId: string = "default"
+): Promise<{ status: string; document_name: string; chunks_deleted: number }> {
+    const resp = await fetchWithTimeout(
+        `${API_BASE}/api/v1/documents/${encodeURIComponent(documentName)}?user_id=${encodeURIComponent(userId)}`,
+        { method: "DELETE", headers: JSON_HEADERS }
+    );
+    if (!resp.ok) throw new Error(await describeError(resp));
+    return resp.json();
+}
+
 export async function getPlugins(): Promise<Plugin[]> {
     const resp = await fetchWithTimeout(`${API_BASE}/api/v1/plugins`, { headers: JSON_HEADERS });
     if (!resp.ok) throw new Error(await describeError(resp));
@@ -203,16 +339,7 @@ type ParsedSse =
  * Older/OpenAI-compatible frames (`choices[0].delta.content`) are supported
  * too, and `[DONE]` terminates the stream.
  */
-function parseSseEvent(raw: string): ParsedSse {
-    const dataLines = raw
-        .split("\n")
-        .filter((line) => line.startsWith("data:"))
-        .map((line) => line.slice(5).replace(/^ /, ""));
-
-    if (dataLines.length === 0) return null;
-
-    const payload = dataLines.join("\n").trim();
-    if (!payload) return null;
+function parseSsePayload(payload: string): ParsedSse {
     if (payload === "[DONE]") return { done: true };
 
     try {
@@ -238,6 +365,55 @@ function parseSseEvent(raw: string): ParsedSse {
     }
 }
 
+async function* readSsePayloads(resp: Response): AsyncGenerator<string> {
+    if (!resp.body) return;
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    const extractPayloads = (raw: string): string[] => {
+        const dataLines = raw
+            .split("\n")
+            .filter((line) => line.startsWith("data:"))
+            .map((line) => line.slice(5).replace(/^ /, ""));
+        if (dataLines.length === 0) return [];
+        const payload = dataLines.join("\n").trim();
+        return payload ? [payload] : [];
+    };
+
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+
+            buffer += decoder.decode(value, { stream: true });
+            // Normalise CRLF so a single separator check covers both styles.
+            buffer = buffer.replace(/\r\n/g, "\n");
+
+            let boundary = buffer.indexOf("\n\n");
+            while (boundary !== -1) {
+                const raw = buffer.slice(0, boundary);
+                buffer = buffer.slice(boundary + 2);
+                for (const payload of extractPayloads(raw)) {
+                    yield payload;
+                }
+                boundary = buffer.indexOf("\n\n");
+            }
+        }
+
+        // Flush whichever bytes are still pending in the decoder.
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+            for (const payload of extractPayloads(buffer)) {
+                yield payload;
+            }
+        }
+    } finally {
+        reader.releaseLock();
+    }
+}
+
 export async function* streamChat(
     message: string,
     model: string = "qwen3.5:4b",
@@ -252,46 +428,12 @@ export async function* streamChat(
     });
 
     if (!resp.ok) throw new Error(await describeError(resp));
-    if (!resp.body) return;
 
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    try {
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-
-            buffer += decoder.decode(value, { stream: true });
-            // Normalise CRLF so a single separator check covers both styles.
-            buffer = buffer.replace(/\r\n/g, "\n");
-
-            // Frames are separated by a blank line. A network chunk can split a
-            // frame in half, so keep the tail buffered until the next read.
-            let boundary = buffer.indexOf("\n\n");
-            while (boundary !== -1) {
-                const raw = buffer.slice(0, boundary);
-                buffer = buffer.slice(boundary + 2);
-
-                const event = parseSseEvent(raw);
-                if (event && "done" in event) return;
-                if (event && "error" in event) throw new Error(event.error);
-                if (event && "token" in event) yield event.token;
-
-                boundary = buffer.indexOf("\n\n");
-            }
-        }
-
-        // Flush whichever bytes are still pending in the decoder.
-        buffer += decoder.decode();
-        if (buffer.trim()) {
-            const event = parseSseEvent(buffer);
-            if (event && "error" in event) throw new Error(event.error);
-            if (event && "token" in event) yield event.token;
-        }
-    } finally {
-        reader.releaseLock();
+    for await (const payload of readSsePayloads(resp)) {
+        const event = parseSsePayload(payload);
+        if (event && "done" in event) return;
+        if (event && "error" in event) throw new Error(event.error);
+        if (event && "token" in event) yield event.token;
     }
 }
 
@@ -333,6 +475,95 @@ export async function checkHealth(): Promise<{
     const resp = await fetchWithTimeout(`${API_BASE}/health`, {}, 8000);
     if (!resp.ok) throw new Error("Offline");
     return resp.json();
+}
+
+export interface PendingApproval {
+    id: string;
+    type: string;
+    status: string;
+    command?: string;
+    path?: string;
+    action?: string;
+    params?: Record<string, unknown>;
+}
+
+export type AgentStreamEvent =
+    | { event: "thought"; step?: number; data: string }
+    | { event: "tool_call"; step?: number; tool: string; input?: Record<string, unknown> }
+    | { event: "observation"; step?: number; tool?: string; data: string }
+    | { event: "answer"; data: string; steps?: string[] }
+    | { event: "error"; data: string }
+    | { event: "done" };
+
+export async function streamAgent(
+    goal: string,
+    maxSteps: number = 5,
+    onEvent: (event: AgentStreamEvent) => void,
+    signal?: AbortSignal
+): Promise<void> {
+    const resp = await fetch(`${API_BASE}/api/v1/agent/stream`, {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ goal, max_steps: maxSteps }),
+        signal,
+    });
+
+    if (!resp.ok) throw new Error(await describeError(resp));
+
+    for await (const payload of readSsePayloads(resp)) {
+        if (payload === "[DONE]") {
+            onEvent({ event: "done" });
+            return;
+        }
+        let obj: AgentStreamEvent;
+        try {
+            obj = JSON.parse(payload) as AgentStreamEvent;
+        } catch {
+            continue;
+        }
+        if (obj?.event === "error") {
+            throw new Error(typeof obj.data === "string" ? obj.data : "Agent stream error");
+        }
+        if (obj?.event) {
+            onEvent(obj);
+            if (obj.event === "done") return;
+        }
+    }
+}
+
+export async function getPendingApproval(): Promise<{
+    pending: PendingApproval | null;
+    bridge_available: boolean;
+}> {
+    try {
+        const resp = await fetchWithTimeout(
+            `${API_BASE}/api/v1/agent/approvals/pending`,
+            { headers: JSON_HEADERS },
+            5000
+        );
+        if (!resp.ok) return { pending: null, bridge_available: false };
+        return resp.json();
+    } catch {
+        return { pending: null, bridge_available: false };
+    }
+}
+
+export async function confirmApproval(actionId: string): Promise<void> {
+    const resp = await fetchWithTimeout(`${API_BASE}/api/v1/agent/approvals/confirm`, {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ action_id: actionId }),
+    });
+    if (!resp.ok) throw new Error(await describeError(resp));
+}
+
+export async function denyApproval(actionId: string): Promise<void> {
+    const resp = await fetchWithTimeout(`${API_BASE}/api/v1/agent/approvals/deny`, {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ action_id: actionId }),
+    });
+    if (!resp.ok) throw new Error(await describeError(resp));
 }
 
 export async function runAgent(

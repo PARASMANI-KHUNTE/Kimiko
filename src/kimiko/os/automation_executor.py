@@ -1,9 +1,8 @@
 """Automation Executor — controls Windows applications via pywinauto."""
 
-import os
 import time
 import structlog
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 
 try:
     from pywinauto import Application, Desktop

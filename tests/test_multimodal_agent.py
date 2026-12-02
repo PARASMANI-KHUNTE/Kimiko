@@ -11,6 +11,7 @@ from PIL import Image, ImageDraw
 API_URL = os.getenv("API_URL", "http://localhost:8000/v1")
 
 
+@pytest.mark.integration
 class TestMultimodalAgent(unittest.TestCase):
     def test_multimodal_reasoning_and_tools(self):
         """Test Vision -> Reasoning -> Tool Usage pipeline."""
@@ -40,20 +41,24 @@ class TestMultimodalAgent(unittest.TestCase):
         headers = {"X-API-Key": "test-key-123"}
         
         # 3. Increase timeout heavily for large context multimodal tool loops
-        with httpx.Client(timeout=180.0) as client:
-            resp = client.post(f"{API_URL}/agent/run", json=payload, headers=headers)
-            print(f"Agent Task Status: {resp.status_code}")
-            
-            if resp.status_code == 200:
-                data = resp.json()
-                answer = data.get("answer", "")
-                print(f"Agent Final Answer: {answer}")
-                
-                # Verify both the Vision piece (ESP32) and the Reasoning piece (Search) occurred.
-                self.assertIn("ESP32", answer.upper())
-            else:
-                print(f"Error: {resp.text}")
-                self.assertEqual(resp.status_code, 200)
+        try:
+            with httpx.Client(timeout=180.0) as client:
+                resp = client.post(f"{API_URL}/agent/run", json=payload, headers=headers)
+        except (httpx.ConnectError, httpx.TimeoutException) as exc:
+            pytest.skip(f"Kimiko live API server is not reachable at {API_URL}: {exc}")
+
+        print(f"Agent Task Status: {resp.status_code}")
+
+        if resp.status_code == 200:
+            data = resp.json()
+            answer = data.get("answer", "")
+            print(f"Agent Final Answer: {answer}")
+
+            # Verify both the Vision piece (ESP32) and the Reasoning piece (Search) occurred.
+            self.assertIn("ESP32", answer.upper())
+        else:
+            print(f"Error: {resp.text}")
+            self.assertEqual(resp.status_code, 200)
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,7 @@
 
 import httpx
 from pydantic import BaseModel, Field
-from typing import Optional, Dict, Any
+from typing import Dict, Any
 from kimiko.tools.base import BaseTool
 
 class ContextArgs(BaseModel):
@@ -22,12 +22,14 @@ class SystemContextTool(BaseTool):
 
     async def run(self, detailed: bool = True) -> Dict[str, Any]:
         from kimiko.config import get_settings
+        from kimiko.tools.os_bridge import get_os_bridge_headers
+
         os_bridge_url = get_settings().os_bridge_url
         url = f"{os_bridge_url}/context/full" if detailed else f"{os_bridge_url}/context"
-        
+
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.get(url)
+                resp = await client.get(url, headers=get_os_bridge_headers())
                 if resp.status_code == 200:
                     return resp.json()
                 return {"error": f"Bridge returned {resp.status_code}"}

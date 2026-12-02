@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import io
-import os
-import tempfile
 from typing import AsyncIterator, BinaryIO
 
 import structlog

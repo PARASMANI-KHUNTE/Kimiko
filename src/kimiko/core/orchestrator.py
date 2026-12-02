@@ -450,24 +450,31 @@ class RequestOrchestrator:
                     else:
                         lc_history.append(AIMessage(content=m.content))
 
-                # Run agent and yield steps as they happen
-                response_text, trace = await self.agent_engine.run(
+                # Run agent and yield steps live as each node finishes
+                response_text = ""
+                async for event in self.agent_engine.stream(
                     goal=user_message,
                     history=lc_history,
-                    images=request.images
-                )
-
-                for step in trace:
-                    yield {"data": json.dumps({'event': 'thought', 'data': step})}
+                    images=request.images,
+                ):
+                    if disconnect_event and disconnect_event.is_set():
+                        return
+                    ev_type = event.get("event")
+                    if ev_type == "answer":
+                        response_text = event.get("data", "")
+                    elif ev_type == "done":
+                        continue
+                    else:
+                        yield {"data": json.dumps(event)}
 
                 await self.memory.add_message(
                     session_id,
                     Message(role=Role.ASSISTANT, content=response_text),
                     request_id=request_id,
-                    user_id=request.user_id
+                    user_id=request.user_id,
                 )
-                yield {"data": json.dumps({'event': 'token', 'data': response_text})}
-                yield {"data": json.dumps({'event': 'done'})}
+                yield {"data": json.dumps({"event": "token", "data": response_text})}
+                yield {"data": json.dumps({"event": "done"})}
                 return
 
             # ── STANDARD CHAT PATH ──

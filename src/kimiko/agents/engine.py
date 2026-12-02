@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 import json
 import re
 from typing import Any
@@ -231,15 +232,14 @@ class AgentEngine:
             "trace": (state.get("trace") or []) + [f"Observation: {observation}"]
         }
 
-    async def run(
+    def _build_initial_state(
         self,
         goal: str,
         history: list[BaseMessage] | None = None,
         images: list[str] | None = None,
         max_steps: int | None = None,
-    ) -> tuple[str, list[str]]:
-        """Run the agent until it reaches a conclusion or max steps."""
-        initial_state: AgentState = {
+    ) -> AgentState:
+        return {
             "messages": (history or []) + [HumanMessage(content=goal)],
             "next_step": "reason",
             "thought": None,
@@ -248,16 +248,96 @@ class AgentEngine:
             "step_count": 0,
             "max_steps": max_steps if max_steps is not None else self.max_steps,
             "images": images or [],
-            "trace": []
+            "trace": [],
         }
 
+    @staticmethod
+    def _extract_answer(messages: list[BaseMessage]) -> str:
+        last_msg = messages[-1].content if messages else ""
+        if "Final Answer:" in last_msg:
+            return last_msg.split("Final Answer:")[-1].strip()
+        return last_msg
+
+    async def run(
+        self,
+        goal: str,
+        history: list[BaseMessage] | None = None,
+        images: list[str] | None = None,
+        max_steps: int | None = None,
+    ) -> tuple[str, list[str]]:
+        """Run the agent until it reaches a conclusion or max steps."""
+        initial_state = self._build_initial_state(
+            goal=goal, history=history, images=images, max_steps=max_steps
+        )
         final_state = await self._graph.ainvoke(initial_state)
         trace = final_state.get("trace", [])
-
-        # Extract final answer from messages
-        last_msg = final_state["messages"][-1].content
-        answer = last_msg
-        if "Final Answer:" in last_msg:
-            answer = last_msg.split("Final Answer:")[-1].strip()
-
+        answer = self._extract_answer(final_state.get("messages", []))
         return answer, trace
+
+    async def stream(
+        self,
+        goal: str,
+        history: list[BaseMessage] | None = None,
+        images: list[str] | None = None,
+        max_steps: int | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Run the agent and yield structured events as each LangGraph node completes."""
+        initial_state = self._build_initial_state(
+            goal=goal, history=history, images=images, max_steps=max_steps
+        )
+
+        if not hasattr(self._graph, "astream"):
+            final_state = await self._graph.ainvoke(initial_state)
+            trace = final_state.get("trace", [])
+            for idx, entry in enumerate(trace, start=1):
+                event_type = "observation" if entry.startswith("Observation:") else "thought"
+                yield {"event": event_type, "step": idx, "data": entry}
+            answer = self._extract_answer(final_state.get("messages", []))
+            yield {"event": "answer", "data": answer, "steps": trace}
+            yield {"event": "done"}
+            return
+
+        trace: list[str] = []
+        messages: list[BaseMessage] = list(initial_state["messages"])
+        current_step = 0
+        current_tool: str | None = None
+
+        async for chunk in self._graph.astream(initial_state, stream_mode="updates"):
+            if "reason" in chunk:
+                updates = chunk["reason"]
+                current_step = updates.get("step_count", current_step + 1)
+                if updates.get("messages"):
+                    messages.extend(updates["messages"])
+                if updates.get("trace"):
+                    trace = list(updates["trace"])
+
+                thought = updates.get("thought")
+                if thought:
+                    yield {"event": "thought", "step": current_step, "data": thought}
+
+                if updates.get("next_step") == "act" and updates.get("action"):
+                    current_tool = updates["action"]
+                    yield {
+                        "event": "tool_call",
+                        "step": current_step,
+                        "tool": current_tool,
+                        "input": updates.get("action_input", {}),
+                    }
+            elif "act" in chunk:
+                updates = chunk["act"]
+                if updates.get("messages"):
+                    messages.extend(updates["messages"])
+                if updates.get("trace"):
+                    trace = list(updates["trace"])
+                observation = updates.get("observation")
+                if observation is not None:
+                    yield {
+                        "event": "observation",
+                        "step": current_step,
+                        "tool": current_tool,
+                        "data": str(observation),
+                    }
+
+        answer = self._extract_answer(messages)
+        yield {"event": "answer", "data": answer, "steps": trace}
+        yield {"event": "done"}
