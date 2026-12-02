@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import time
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from functools import lru_cache
 from typing import Any
 
@@ -88,7 +88,7 @@ class BaseLLMService(ABC):
         ...
 
     @abstractmethod
-    async def stream(
+    def stream(
         self,
         model: str,
         prompt: str,
@@ -211,7 +211,7 @@ class OllamaService(BaseLLMService):
         images: list[str] | None = None,
         temperature: float = 0.3,
         max_tokens: int | None = None,
-    ) -> AsyncIterator[str]:
+    ) -> AsyncGenerator[str, None]:
         """Stream tokens from Ollama. Yields individual token strings."""
         payload: dict[str, Any] = {
             "model": model,
