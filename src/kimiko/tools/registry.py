@@ -44,6 +44,15 @@ class ToolRegistry:
             capabilities=tool.capabilities
         )
 
+    def unregister(self, name: str) -> bool:
+        """Remove a tool from the registry by name."""
+        removed = self._tools.pop(name, None)
+        self._role_map.pop(name, None)
+        if removed is not None:
+            logger.info("tool_unregistered", name=name)
+            return True
+        return False
+
     def get_tool(self, name: str, user_role: str = "user") -> Optional[BaseTool]:
         """Fetch a tool by name, verifying user role access."""
         tool = self._tools.get(name)

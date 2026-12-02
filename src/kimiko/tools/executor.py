@@ -1,8 +1,11 @@
-"""Tool execution engine — handles sandboxing, validation, and async execution."""
+"""Tool execution engine — handles sandboxing, validation, audit trail, and async execution."""
 
 from __future__ import annotations
 
 import asyncio
+from collections import deque
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 import os
 import time
 from typing import Any
@@ -14,76 +17,137 @@ from kimiko.tools.base import BaseTool
 
 logger = structlog.get_logger(__name__)
 
+_SENSITIVE_KEY_PARTS = ("password", "secret", "token", "api_key", "key", "auth", "credential")
+
 
 class ToolExecutionError(Exception):
     """Raised when tool execution fails."""
-    pass
+
+
+def redact_tool_args(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Redact sensitive keys and truncate oversized values for audit logging."""
+    redacted: dict[str, Any] = {}
+    for key, value in kwargs.items():
+        lowered = key.lower()
+        if any(part in lowered for part in _SENSITIVE_KEY_PARTS):
+            redacted[key] = "***REDACTED***"
+        elif isinstance(value, str) and len(value) > 200:
+            redacted[key] = value[:200] + "..."
+        else:
+            redacted[key] = value
+    return redacted
 
 
 class ToolExecutor:
-    """Securely executes tools with sandboxing and validation."""
+    """Securely executes tools with sandboxing, validation, and audit logging."""
 
     def __init__(
         self,
         allowed_paths: list[str] | None = None,
         max_output_tokens: int = 4000,
         timeout: float = 30.0,
+        audit_recorder: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
-        # Resolve allowed paths to absolute real paths
         self.allowed_paths = [
             os.path.realpath(path) for path in (allowed_paths or [])
             if os.path.exists(path)
         ]
         self.max_output_tokens = max_output_tokens
         self.timeout = timeout
+        self.audit_recorder = audit_recorder
+        self.audit_log: deque[dict[str, Any]] = deque(maxlen=100)
+
+    async def _record_audit(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        duration_ms: float,
+        status: str,
+        error_preview: str | None = None,
+    ) -> None:
+        entry: dict[str, Any] = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "tool": tool_name,
+            "arguments": arguments,
+            "duration_ms": round(duration_ms, 2),
+            "status": status,
+            "error_preview": error_preview,
+        }
+        self.audit_log.append(entry)
+        if self.audit_recorder is not None:
+            try:
+                await self.audit_recorder(entry)
+            except Exception as exc:
+                logger.warning("tool_audit_record_failed", tool=tool_name, error=str(exc))
 
     async def execute(self, tool: BaseTool, **kwargs: Any) -> str:
-        """Execute a tool with safety checks.
-        
-        1. Validate inputs via tool schema
-        2. Enforce timeouts
-        3. Catch and log exceptions
-        4. Truncate output if necessary
-        """
+        """Execute a tool with safety checks and record an audit entry."""
         tool_name = tool.name
-        
-        # 1. Validation
+        redacted_args = redact_tool_args(kwargs)
+        start_time = time.time()
+
         if tool.args_schema:
             try:
-                # Validation only, we pass raw kwargs to run
                 tool.args_schema(**kwargs)
             except ValidationError as e:
+                duration_ms = (time.time() - start_time) * 1000
                 logger.warning("tool_validation_failed", tool=tool_name, error=str(e))
+                await self._record_audit(
+                    tool_name,
+                    redacted_args,
+                    duration_ms,
+                    "validation_error",
+                    error_preview=str(e)[:200],
+                )
                 return f"Error: Invalid arguments for {tool_name}. {str(e)}"
 
-        # 2. Execution with timeout
-        start_time = time.time()
         try:
-            logger.info("tool_execution_start", tool=tool_name, inputs=kwargs)
-            
+            logger.info("tool_execution_start", tool=tool_name, inputs=redacted_args)
+
             async with asyncio.timeout(self.timeout):
                 observation = await tool.run(**kwargs)
-                
+
             duration = time.time() - start_time
-            
-            # 3. Output Truncation
-            if len(observation) > self.max_output_tokens * 4: # Char-based approx
+
+            if len(observation) > self.max_output_tokens * 4:
                 observation = observation[:self.max_output_tokens * 4] + "... [Output Truncated]"
-                
+
             logger.info(
                 "tool_execution_complete",
                 tool=tool_name,
                 duration=f"{duration:.2f}s",
-                output_preview=observation[:100]
+                output_preview=observation[:100],
+            )
+            await self._record_audit(
+                tool_name,
+                redacted_args,
+                duration * 1000,
+                "success",
             )
             return observation
 
         except asyncio.TimeoutError:
+            duration_ms = (time.time() - start_time) * 1000
             logger.error("tool_timeout", tool=tool_name, timeout=self.timeout)
+            await self._record_audit(
+                tool_name,
+                redacted_args,
+                duration_ms,
+                "timeout",
+                error_preview=f"Timed out after {self.timeout}s",
+            )
             return f"Error: Tool {tool_name} timed out after {self.timeout}s."
-            
+
         except Exception as e:
+            duration_ms = (time.time() - start_time) * 1000
             logger.error("tool_execution_failed", tool=tool_name, error=str(e))
+            await self._record_audit(
+                tool_name,
+                redacted_args,
+                duration_ms,
+                "error",
+                error_preview=str(e)[:200],
+            )
             return f"Error executing {tool_name}: {str(e)}"
 
     def is_path_safe(self, path: str) -> bool:
@@ -97,6 +161,5 @@ class ToolExecutor:
                 if os.path.commonpath([real_path, allowed]) == allowed:
                     return True
             except ValueError:
-                # Different drives (Windows) or mixed absolute/relative paths.
                 continue
         return False
