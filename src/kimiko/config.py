@@ -85,6 +85,7 @@ class Settings(BaseSettings):
 
     # ── OS Integration (Phase 7) ──
     os_bridge_url: str = "http://host.docker.internal:8001"
+    os_bridge_token: str = ""
     os_hotkey: str = "ctrl+space"
     os_model: str = "qwen3.5:4b"  # Multimodal default; override in .env if needed
     os_screenshot_quality: int = 70

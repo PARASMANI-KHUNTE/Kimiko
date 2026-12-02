@@ -1,9 +1,17 @@
-"""Agent endpoint — POST /v1/agent/run."""
+"""Agent endpoint — POST /v1/agent/run, POST /v1/agent/stream, and OS approval proxy."""
 
 from __future__ import annotations
 
+import asyncio
+import json
+from typing import Any
+
+import httpx
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from pydantic import BaseModel
+from sse_starlette.sse import EventSourceResponse
 
 from kimiko.api.deps import get_orchestrator
 from kimiko.api.middleware.auth import verify_api_key
@@ -11,13 +19,66 @@ from kimiko.api.middleware.rate_limit import (
     RateLimitManager,
     rate_limit_middleware,
 )
+from kimiko.config import get_settings
 from kimiko.core.orchestrator import RequestOrchestrator
 from kimiko.db.bootstrap import resolve_user_id
 from kimiko.models.schemas import AgentTaskRequest, AgentTaskResponse, Message, Role
+from kimiko.tools.os_bridge import get_os_bridge_headers
 
 router = APIRouter(prefix="/agent", tags=["agent"])
 
 logger = structlog.get_logger(__name__)
+
+
+class ApprovalDecisionRequest(BaseModel):
+    """Payload for approving or denying a pending OS bridge action."""
+
+    action_id: str
+
+
+def _client_id_for(auth: dict, http_request: Request) -> str:
+    return auth.get("key_id") or auth.get("user_id") or (
+        http_request.client.host if http_request.client else "unknown"
+    )
+
+
+async def _prepare_agent_run(
+    body: AgentTaskRequest,
+    http_request: Request,
+    orchestrator: RequestOrchestrator,
+    auth: dict,
+) -> tuple[str, str | None, str, str, list[BaseMessage]]:
+    """Enforce limits, persist the user turn, schedule the model, and load history."""
+    client_id = _client_id_for(auth, http_request)
+    await RateLimitManager.check_agent_steps(client_id)
+    request_id = structlog.contextvars.get_contextvars().get("request_id")
+    session_id = body.session_id or request_id or "default"
+
+    logger.info("agent_task_received", goal=body.goal, session_id=session_id)
+
+    user_id = resolve_user_id(body.user_id)
+    await orchestrator.memory.add_message(
+        session_id,
+        Message(role=Role.USER, content=body.goal),
+        request_id=request_id,
+        user_id=user_id,
+    )
+
+    if body.images:
+        await orchestrator.scheduler.schedule_vision(
+            orchestrator.vision_engine.get_vision_model()
+        )
+    else:
+        await orchestrator.scheduler.schedule_chat(get_settings().default_model)
+
+    history = await orchestrator.memory.get_conversation(session_id)
+    lc_history: list[BaseMessage] = [
+        HumanMessage(content=m.content)
+        if m.role == Role.USER
+        else AIMessage(content=m.content)
+        for m in history[:-1]
+    ]
+    return client_id, request_id, session_id, user_id, lc_history
 
 
 @router.post("/run", response_model=AgentTaskResponse)
@@ -32,42 +93,10 @@ async def run_agent_task(
 
     The agent will reason, use tools, and provide a final answer.
     """
-    client_id = auth.get("key_id") or auth.get("user_id") or (
-        http_request.client.host if http_request.client else "unknown"
-    )
-    await RateLimitManager.check_agent_steps(client_id)
-    request_id = structlog.contextvars.get_contextvars().get("request_id")
-    session_id = body.session_id or request_id or "default"
-
-    logger.info("agent_task_received", goal=body.goal, session_id=session_id)
-
     try:
-        user_id = resolve_user_id(body.user_id)
-        await orchestrator.memory.add_message(
-            session_id,
-            Message(role=Role.USER, content=body.goal),
-            request_id=request_id,
-            user_id=user_id,
+        client_id, request_id, session_id, user_id, lc_history = await _prepare_agent_run(
+            body, http_request, orchestrator, auth
         )
-
-        if body.images:
-            await orchestrator.scheduler.schedule_vision(
-                orchestrator.vision_engine.get_vision_model()
-            )
-        else:
-            from kimiko.config import get_settings
-
-            await orchestrator.scheduler.schedule_chat(get_settings().default_model)
-
-        history = await orchestrator.memory.get_conversation(session_id)
-        from langchain_core.messages import AIMessage, HumanMessage
-        lc_history = []
-        for m in history[:-1]:
-            if m.role == Role.USER:
-                lc_history.append(HumanMessage(content=m.content))
-            else:
-                lc_history.append(AIMessage(content=m.content))
-
         answer, trace = await orchestrator.agent_engine.run(
             goal=body.goal,
             history=lc_history,
@@ -88,11 +117,158 @@ async def run_agent_task(
             goal=body.goal,
             answer=answer,
             steps=trace,
-            session_id=session_id
+            session_id=session_id,
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("agent_task_failed", error=str(e))
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Agent execution failed: {str(e)}"
+            detail=f"Agent execution failed: {str(e)}",
         )
+
+
+@router.post("/stream")
+async def stream_agent_task(
+    body: AgentTaskRequest,
+    http_request: Request,
+    orchestrator: RequestOrchestrator = Depends(get_orchestrator),
+    auth: dict = Depends(verify_api_key),
+    _rate: None = Depends(rate_limit_middleware),
+) -> EventSourceResponse:
+    """Stream agent thoughts, tool calls, observations, and final answer via SSE."""
+    client_id, request_id, session_id, user_id, lc_history = await _prepare_agent_run(
+        body, http_request, orchestrator, auth
+    )
+
+    disconnect_event = asyncio.Event()
+
+    async def check_disconnect() -> None:
+        while not disconnect_event.is_set():
+            if await http_request.is_disconnected():
+                disconnect_event.set()
+                return
+            await asyncio.sleep(0.5)
+
+    watcher = asyncio.create_task(check_disconnect())
+
+    async def event_generator():
+        final_answer: str | None = None
+        try:
+            async for event in orchestrator.agent_engine.stream(
+                goal=body.goal,
+                history=lc_history,
+                images=body.images,
+                max_steps=body.max_steps,
+            ):
+                if disconnect_event.is_set():
+                    break
+
+                ev_type = event.get("event")
+                if ev_type == "thought":
+                    await RateLimitManager.record_agent_step(client_id)
+                elif ev_type == "answer":
+                    final_answer = event.get("data", "")
+                    await orchestrator.memory.add_message(
+                        session_id,
+                        Message(role=Role.ASSISTANT, content=final_answer),
+                        request_id=request_id,
+                        user_id=user_id,
+                    )
+                yield {"data": json.dumps(event)}
+        except Exception as e:
+            logger.error("agent_stream_failed", error=str(e))
+            yield {"data": json.dumps({"event": "error", "data": str(e)})}
+        finally:
+            disconnect_event.set()
+            watcher.cancel()
+            try:
+                await watcher
+            except asyncio.CancelledError:
+                pass
+
+    return EventSourceResponse(event_generator())
+
+
+@router.get("/approvals/pending")
+async def get_pending_approval(
+    _auth: dict = Depends(verify_api_key),
+    _rate: None = Depends(rate_limit_middleware),
+) -> dict[str, Any]:
+    """Return the current pending OS bridge action (with secret token stripped)."""
+    os_bridge_url = get_settings().os_bridge_url
+    headers = get_os_bridge_headers()
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            resp = await client.get(f"{os_bridge_url}/approval/pending", headers=headers)
+            if resp.status_code != 200:
+                return {"pending": None, "bridge_available": False}
+            pending = resp.json().get("pending")
+            if isinstance(pending, dict):
+                pending = {k: v for k, v in pending.items() if k != "confirm_token"}
+            return {"pending": pending, "bridge_available": True}
+    except httpx.HTTPError:
+        return {"pending": None, "bridge_available": False}
+
+
+async def _forward_approval_decision(action_id: str, endpoint: str) -> dict[str, Any]:
+    """Verify the pending action matches ``action_id`` and forward confirm/deny to the bridge."""
+    os_bridge_url = get_settings().os_bridge_url
+    headers = get_os_bridge_headers()
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            pending_resp = await client.get(
+                f"{os_bridge_url}/approval/pending", headers=headers
+            )
+            if pending_resp.status_code != 200:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="OS bridge rejected approval lookup.",
+                )
+            pending = pending_resp.json().get("pending")
+            if not pending or pending.get("id") != action_id:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"No pending approval matching action_id '{action_id}'.",
+                )
+
+            confirm_token = pending.get("confirm_token", "")
+            decision_resp = await client.post(
+                f"{os_bridge_url}{endpoint}",
+                json={"confirm_token": confirm_token},
+                headers=headers,
+            )
+            if decision_resp.status_code != 200:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=f"OS bridge returned {decision_resp.status_code}.",
+                )
+            return decision_resp.json()
+    except HTTPException:
+        raise
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"OS bridge unavailable: {exc}",
+        ) from exc
+
+
+@router.post("/approvals/confirm")
+async def confirm_pending_approval(
+    body: ApprovalDecisionRequest,
+    _auth: dict = Depends(verify_api_key),
+    _rate: None = Depends(rate_limit_middleware),
+) -> dict[str, Any]:
+    """Approve a pending OS bridge action by action_id."""
+    return await _forward_approval_decision(body.action_id, "/approval/confirm")
+
+
+@router.post("/approvals/deny")
+async def deny_pending_approval(
+    body: ApprovalDecisionRequest,
+    _auth: dict = Depends(verify_api_key),
+    _rate: None = Depends(rate_limit_middleware),
+) -> dict[str, Any]:
+    """Deny a pending OS bridge action by action_id."""
+    return await _forward_approval_decision(body.action_id, "/approval/deny")

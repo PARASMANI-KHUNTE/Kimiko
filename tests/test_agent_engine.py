@@ -74,3 +74,70 @@ async def test_reason_parses_first_json_object_after_action_input(monkeypatch):
     assert update["action"] == "calculator"
     assert update["action_input"] == {"expression": "1+1"}
     assert update["next_step"] == "act"
+
+
+@pytest.mark.asyncio()
+async def test_stream_emits_live_events_from_astream():
+    class StreamingFakeGraph:
+        async def astream(self, state, stream_mode="updates"):
+            assert stream_mode == "updates"
+            yield {
+                "reason": {
+                    "step_count": 1,
+                    "thought": "Need to calculate 2+2",
+                    "action": "calculator",
+                    "action_input": {"expression": "2+2"},
+                    "next_step": "act",
+                    "messages": [AIMessage(content="Thought: Need to calculate 2+2\nAction: calculator")],
+                    "trace": ["Thought: Need to calculate 2+2"],
+                }
+            }
+            yield {
+                "act": {
+                    "observation": "4",
+                    "messages": [HumanMessage(content="Observation: 4")],
+                    "trace": ["Thought: Need to calculate 2+2", "Observation: 4"],
+                }
+            }
+            yield {
+                "reason": {
+                    "step_count": 2,
+                    "thought": "I have the result",
+                    "next_step": "end",
+                    "messages": [AIMessage(content="Thought: I have the result\nFinal Answer: 4")],
+                    "trace": [
+                        "Thought: Need to calculate 2+2",
+                        "Observation: 4",
+                        "Thought: I have the result",
+                    ],
+                }
+            }
+
+    agent = AgentEngine.__new__(AgentEngine)
+    agent.max_steps = 5
+    agent._graph = StreamingFakeGraph()
+
+    events = [ev async for ev in agent.stream("what is 2+2")]
+    assert [ev["event"] for ev in events] == [
+        "thought",
+        "tool_call",
+        "observation",
+        "thought",
+        "answer",
+        "done",
+    ]
+    assert events[1]["tool"] == "calculator"
+    assert events[1]["input"] == {"expression": "2+2"}
+    assert events[2]["data"] == "4"
+    assert events[4]["data"] == "4"
+
+
+@pytest.mark.asyncio()
+async def test_stream_falls_back_when_graph_lacks_astream():
+    agent = AgentEngine.__new__(AgentEngine)
+    agent.max_steps = 5
+    agent._graph = FakeGraph()
+
+    events = [ev async for ev in agent.stream("calculate")]
+    assert [ev["event"] for ev in events] == ["thought", "answer", "done"]
+    assert events[1]["data"] == "done"

@@ -529,6 +529,9 @@ class ContextServer(BaseHTTPRequestHandler):
         elif self.path == "/approval/deny":
             if not self._confirmation_valid(payload):
                 return self._json_response({"error": "Invalid confirmation token"}, 400)
+            action = STATE["pending_action"]
+            if action:
+                STATE["action_results"][action["id"]] = {"denied": True, "success": False}
             STATE["pending_action"] = None
             self._json_response({"success": True})
 

@@ -23,36 +23,38 @@ class TerminalTool(BaseTool):
 
     async def run(self, command: str, cwd: Optional[str] = None) -> str:
         from kimiko.config import get_settings
+        from kimiko.tools.os_bridge import get_os_bridge_headers, poll_bridge_approval
+
         os_bridge_url = get_settings().os_bridge_url
         bridge_url = f"{os_bridge_url}/terminal/run"
-        
+        headers = get_os_bridge_headers()
+
         try:
             async with httpx.AsyncClient(timeout=130.0) as client:
-                # 1. Propose command
-                resp = await client.post(bridge_url, json={"command": command, "cwd": cwd})
+                resp = await client.post(
+                    bridge_url,
+                    json={"command": command, "cwd": cwd},
+                    headers=headers,
+                )
                 if resp.status_code != 200:
                     return f"Error: Host bridge returned {resp.status_code}"
-                
-                data = resp.json()
-                action_id = data.get("action_id")
-                
-                # 2. Wait for approval (Polling until confirmed/denied)
-                # In a real agentic loop, the LLM waiting might be tricky,
-                # but for simplicity, we poll or just inform the user.
-                # Let's poll for up to 60 seconds.
-                import asyncio
-                for _ in range(60):
-                    await asyncio.sleep(2)
-                    check_resp = await client.get(f"{os_bridge_url}/approval/pending")
-                    pending = check_resp.json().get("pending")
-                    if not pending:
-                        # Success! Now retrieve the result
-                        result_resp = await client.get(f"{os_bridge_url}/approval/result/{action_id}")
-                        if result_resp.status_code == 200:
-                            res = result_resp.json()
-                            return f"STDOUT:\n{res.get('stdout')}\nSTDERR:\n{res.get('stderr')}\nExit Code: {res.get('exit_code')}"
-                        return f"Action {action_id} completed, but result could not be retrieved."
-            
-            return f"Action {action_id} timed out waiting for user approval."
+
+                action_id = resp.json().get("action_id")
+                outcome, payload = await poll_bridge_approval(
+                    client, os_bridge_url, action_id, headers
+                )
+                if outcome == "completed" and payload is not None:
+                    return (
+                        f"STDOUT:\n{payload.get('stdout')}\n"
+                        f"STDERR:\n{payload.get('stderr')}\n"
+                        f"Exit Code: {payload.get('exit_code')}"
+                    )
+                if outcome == "denied":
+                    return f"Action {action_id} was denied by the user."
+                if outcome == "missing_result":
+                    return f"Action {action_id} completed, but result could not be retrieved."
+                if outcome == "error" and payload is not None:
+                    return f"Error polling host bridge: HTTP {payload.get('status_code')}"
+                return f"Action {action_id} timed out waiting for user approval."
         except Exception as e:
             return f"Terminal execution failed: {str(e)}"

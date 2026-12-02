@@ -38,6 +38,14 @@ def client(monkeypatch):
             self.calls.append((goal, history, images, max_steps))
             return "answer", ["step"]
 
+        async def stream(self, goal, history, images, max_steps):
+            self.calls.append((goal, history, images, max_steps))
+            yield {"event": "thought", "step": 1, "data": "thinking"}
+            yield {"event": "tool_call", "step": 1, "tool": "terminal_run", "input": {"command": "dir"}}
+            yield {"event": "observation", "step": 1, "tool": "terminal_run", "data": "ok"}
+            yield {"event": "answer", "data": "streamed answer", "steps": ["Thought: thinking"]}
+            yield {"event": "done"}
+
     async def schedule(_model):
         return None
 
@@ -109,3 +117,146 @@ def test_agent_run_is_per_request_and_persists_history(client):
     )
     assert len(checked) == 2
     assert len(recorded) == 2
+
+
+def test_agent_stream_emits_sse_events_and_persists_history(client):
+    test_client, _orchestrator, saved, checked, recorded = client
+
+    resp = test_client.post(
+        "/agent/stream",
+        json={"goal": "stream task", "session_id": "s-stream", "max_steps": 3},
+        headers={"Authorization": "Bearer test"},
+    )
+
+    assert resp.status_code == 200
+    assert '"event": "thought"' in resp.text
+    assert '"event": "tool_call"' in resp.text
+    assert '"event": "observation"' in resp.text
+    assert '"event": "answer"' in resp.text
+    assert '"data": "streamed answer"' in resp.text
+    assert [m.role for m in saved] == [Role.USER, Role.ASSISTANT]
+    assert saved[0].content == "stream task"
+    assert saved[1].content == "streamed answer"
+    assert len(checked) == 1
+    assert len(recorded) == 1
+
+
+def test_agent_approvals_proxy_strips_secret_and_forwards_decision(client, monkeypatch):
+    test_client, *_ = client
+    fake_settings = SimpleNamespace(
+        os_bridge_url="http://bridge.local:8001",
+        os_bridge_token="bridge-secret",
+        default_model="qwen3.5:4b",
+    )
+    monkeypatch.setattr(agent_routes, "get_settings", lambda: fake_settings)
+    monkeypatch.setattr("kimiko.config.get_settings", lambda: fake_settings)
+
+    calls = []
+
+    class FakeAsyncClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, headers=None):
+            calls.append(("GET", url, headers))
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "pending": {
+                        "id": "act-1",
+                        "type": "terminal",
+                        "command": "git status",
+                        "confirm_token": "super-secret-token",
+                        "status": "pending",
+                    }
+                },
+            )
+
+        async def post(self, url, json=None, headers=None):
+            calls.append(("POST", url, json, headers))
+            return SimpleNamespace(status_code=200, json=lambda: {"success": True})
+
+    monkeypatch.setattr(agent_routes.httpx, "AsyncClient", FakeAsyncClient)
+
+    pending_resp = test_client.get(
+        "/agent/approvals/pending",
+        headers={"Authorization": "Bearer test"},
+    )
+    assert pending_resp.status_code == 200
+    pending_data = pending_resp.json()
+    assert pending_data["bridge_available"] is True
+    assert pending_data["pending"]["id"] == "act-1"
+    assert "confirm_token" not in pending_data["pending"]
+
+    bad_confirm = test_client.post(
+        "/agent/approvals/confirm",
+        json={"action_id": "wrong-id"},
+        headers={"Authorization": "Bearer test"},
+    )
+    assert bad_confirm.status_code == 404
+
+    ok_confirm = test_client.post(
+        "/agent/approvals/confirm",
+        json={"action_id": "act-1"},
+        headers={"Authorization": "Bearer test"},
+    )
+    assert ok_confirm.status_code == 200
+    assert ok_confirm.json() == {"success": True}
+    post_calls = [c for c in calls if c[0] == "POST"]
+    assert post_calls[0][1] == "http://bridge.local:8001/approval/confirm"
+    assert post_calls[0][2] == {"confirm_token": "super-secret-token"}
+    assert post_calls[0][3] == {"X-Kimiko-Bridge-Token": "bridge-secret"}
+
+
+@pytest.mark.asyncio()
+async def test_terminal_tool_sends_bridge_token_and_handles_denial(monkeypatch):
+    from kimiko.tools import os_bridge, terminal
+
+    fake_settings = SimpleNamespace(
+        os_bridge_url="http://bridge.local:8001",
+        os_bridge_token="bridge-secret",
+    )
+    monkeypatch.setattr("kimiko.config.get_settings", lambda: fake_settings)
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(os_bridge.asyncio, "sleep", no_sleep)
+
+    captured_headers = []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            captured_headers.append(headers)
+            return SimpleNamespace(status_code=200, json=lambda: {"action_id": "act-9"})
+
+        async def get(self, url, headers=None):
+            captured_headers.append(headers)
+            if url.endswith("/approval/pending"):
+                return SimpleNamespace(status_code=200, json=lambda: {"pending": None})
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {"denied": True, "success": False},
+            )
+
+    monkeypatch.setattr(terminal.httpx, "AsyncClient", FakeClient)
+
+    tool = terminal.TerminalTool()
+    output = await tool.run(command="echo hi")
+    assert "denied by the user" in output
+    assert all(h == {"X-Kimiko-Bridge-Token": "bridge-secret"} for h in captured_headers)

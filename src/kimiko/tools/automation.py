@@ -23,30 +23,38 @@ class AppAutomationTool(BaseTool):
 
     async def run(self, action: str, params: Dict[str, Any]) -> str:
         from kimiko.config import get_settings
+        from kimiko.tools.os_bridge import get_os_bridge_headers, poll_bridge_approval
+
         os_bridge_url = get_settings().os_bridge_url
         bridge_run_url = f"{os_bridge_url}/automation/run"
-        
+        headers = get_os_bridge_headers()
+
         try:
             async with httpx.AsyncClient(timeout=130.0) as client:
-                # 1. Propose action
-                resp = await client.post(bridge_run_url, json={"action": action, "params": params})
+                resp = await client.post(
+                    bridge_run_url,
+                    json={"action": action, "params": params},
+                    headers=headers,
+                )
                 if resp.status_code != 200:
                     return f"Error: Host bridge returned {resp.status_code}"
-                
-                data = resp.json()
-                action_id = data.get("action_id")
-                
-                # 2. Wait for approval
-                import asyncio
-                for _ in range(60):
-                    await asyncio.sleep(2)
-                    check_resp = await client.get(f"{get_settings().os_bridge_url}/approval/pending")
-                    pending = check_resp.json().get("pending")
-                    if not pending:
-                        # Once cleared, the action was either executed or denied.
-                        return f"Action {action_id} completed or denied by user. Observe the screen or UI to confirm results."
-            
-            return f"Action {action_id} timed out waiting for user approval."
+
+                action_id = resp.json().get("action_id")
+                outcome, payload = await poll_bridge_approval(
+                    client, os_bridge_url, action_id, headers
+                )
+                if outcome == "completed" and payload is not None:
+                    return f"Action {action_id} completed: {payload.get('result', 'ok')}"
+                if outcome == "denied":
+                    return f"Action {action_id} was denied by user."
+                if outcome == "missing_result":
+                    return (
+                        f"Action {action_id} completed or denied by user. "
+                        "Observe the screen or UI to confirm results."
+                    )
+                if outcome == "error" and payload is not None:
+                    return f"Error polling host bridge: HTTP {payload.get('status_code')}"
+                return f"Action {action_id} timed out waiting for user approval."
         except Exception as e:
             return f"Automation execution failed: {str(e)}"
 
