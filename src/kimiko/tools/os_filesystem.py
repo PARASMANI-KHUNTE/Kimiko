@@ -1,13 +1,17 @@
 """OS File System tool for host-level access — communicates with host bridge."""
 
+import os
+from typing import Any
+
 import httpx
 from pydantic import BaseModel, Field
-from typing import Optional, Any
+
 from kimiko.tools.base import BaseTool
+
 
 class FileArgs(BaseModel):
     path: str = Field(..., description="The host-level path of the file/directory.")
-    content: Optional[str] = Field(None, description="The content to write to the file (for write actions).")
+    content: str | None = Field(None, description="The content to write to the file (for write actions).")
 
 class OSFileSystem:
     """Utility class for host-level file operations used by the bridge."""
@@ -22,7 +26,7 @@ class OSFileSystem:
         except Exception as e:
             print(f"Error writing file: {e}")
             return False
-import os
+
 
 class OSFileSystemTool(BaseTool):
     def __init__(self) -> None:
@@ -36,7 +40,7 @@ class OSFileSystemTool(BaseTool):
     def args_schema(self) -> type[BaseModel]:
         return FileArgs
 
-    async def run(self, action: str, path: str, content: Optional[str] = None) -> Any:
+    async def run(self, action: str, path: str, content: str | None = None) -> Any:
         from kimiko.config import get_settings
         from kimiko.tools.os_bridge import get_os_bridge_headers, poll_bridge_approval
 

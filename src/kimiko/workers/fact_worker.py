@@ -8,9 +8,9 @@ from kimiko.workers.async_runner import run_async
 
 @celery_app.task(name="kimiko.extract_user_facts", bind=True, max_retries=2)
 def extract_user_facts(
-    self, 
-    user_id: str, 
-    session_id: str, 
+    self,
+    user_id: str,
+    session_id: str,
     request_id: str | None = None
 ) -> dict:
     """Extract facts from recent conversation history in the background."""
@@ -23,17 +23,17 @@ def extract_user_facts(
 
 
 async def _async_extract_facts(
-    user_id: str, 
-    session_id: str, 
+    user_id: str,
+    session_id: str,
     request_id: str | None = None
 ) -> dict:
     """Async fact extraction logic."""
     from kimiko.db.redis import init_redis
     from kimiko.db.session import init_db, session_scope
-    from kimiko.services.llm import init_llm_service
-    from kimiko.memory.short_term import ShortTermMemory
     from kimiko.memory.fact_extraction import FactExtractionService
     from kimiko.memory.fact_store import FactStore
+    from kimiko.memory.short_term import ShortTermMemory
+    from kimiko.services.llm import init_llm_service
 
     # Idempotent inits; connection pools stay warm across tasks.
     await init_redis()

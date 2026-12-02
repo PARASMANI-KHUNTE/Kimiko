@@ -2,10 +2,10 @@
 
 import base64
 import io
-import json
 import time
-import httpx
 import unittest
+
+import httpx
 from PIL import Image
 
 API_URL = "http://localhost:8000/v1"
@@ -25,14 +25,14 @@ class TestPhase3(unittest.TestCase):
         """Test sending an image to the chat endpoint."""
         print("\n--- Testing Multimodal Vision ---")
         b64_img = self.create_test_image()
-        
+
         payload = {
             "message": "What is in this image?",
             "images": [b64_img],
             "session_id": self.session_id,
             "user_id": self.user_id
         }
-        
+
         try:
             with httpx.Client(timeout=60.0) as client:
                 response = client.post(f"{API_URL}/chat", json=payload)
@@ -50,7 +50,7 @@ class TestPhase3(unittest.TestCase):
     def test_audio_endpoints(self):
         """Test STT and TTS endpoints."""
         print("\n--- Testing Audio Endpoints ---")
-        
+
         # 1. Test Synthesis (TTS)
         with httpx.Client(timeout=60.0) as client:
             resp = client.post(f"{API_URL}/audio/synthesize", params={"text": "Hello world"})
@@ -58,7 +58,7 @@ class TestPhase3(unittest.TestCase):
             self.assertEqual(resp.status_code, 200)
             self.assertEqual(resp.headers["content-type"], "audio/wav")
 
-        # 2. Test Transcription (STT) 
+        # 2. Test Transcription (STT)
         # (Using a dummy file since we don't have a real audio sample)
         audio_content = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x44\xac\x00\x00\x88\x58\x01\x00\x02\x00\x10\x00data\x00\x00\x00\x00"
         files = {"file": ("test.wav", audio_content, "audio/wav")}
@@ -73,7 +73,7 @@ class TestPhase3(unittest.TestCase):
     def test_fact_extraction_trigger(self):
         """Test if sending facts triggers extraction and storage."""
         print("\n--- Testing Fact Extraction Trigger ---")
-        
+
         # Send several messages to exceed threshold (typically 5-10)
         # We'll send facts about a user
         facts = [
@@ -83,7 +83,7 @@ class TestPhase3(unittest.TestCase):
             "I prefer dark mode in all my apps.",
             "I hate mushrooms on pizza."
         ]
-        
+
         with httpx.Client(timeout=30.0) as client:
             for fact in facts:
                 payload = {
@@ -92,10 +92,10 @@ class TestPhase3(unittest.TestCase):
                     "user_id": self.user_id
                 }
                 client.post(f"{API_URL}/chat", json=payload)
-            
+
             print("Sent 5 messages. Waiting for background worker...")
             time.sleep(10) # Wait for Celery
-            
+
             # Check if facts appear in retrieval
             query_payload = {
                 "message": "What do you know about me?",

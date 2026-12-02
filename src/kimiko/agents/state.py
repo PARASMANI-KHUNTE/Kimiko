@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, List, Optional, TypedDict
+from typing import Annotated, TypedDict
 
 from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages
@@ -10,7 +10,7 @@ from langgraph.graph.message import add_messages
 
 class AgentState(TypedDict):
     """The state of the agent reasoning loop.
-    
+
     Attributes:
         messages: The history of messages in the conversation.
         next_step: The identifier for the next node to execute.
@@ -20,12 +20,12 @@ class AgentState(TypedDict):
         step_count: Number of reasoning steps taken so far.
         max_steps: Maximum allowed steps (safeguard).
     """
-    messages: Annotated[List[BaseMessage], add_messages]
+    messages: Annotated[list[BaseMessage], add_messages]
     next_step: str
-    thought: Optional[str]
-    action: Optional[str]
-    observation: Optional[str]
+    thought: str | None
+    action: str | None
+    observation: str | None
     step_count: int
     max_steps: int
-    images: Optional[List[str]]
-    trace: List[str]
+    images: list[str] | None
+    trace: list[str]

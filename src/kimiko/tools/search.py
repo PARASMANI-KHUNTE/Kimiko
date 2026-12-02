@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Optional
-
 from pydantic import BaseModel, Field
 
 from kimiko.tools.base import BaseTool
-from kimiko.tools.search_providers import SearchProvider, DuckDuckGoProvider
+from kimiko.tools.search_providers import DuckDuckGoProvider, SearchProvider
 
 
 class WebSearchInput(BaseModel):
@@ -18,7 +16,7 @@ class WebSearchInput(BaseModel):
 class WebSearchTool(BaseTool):
     """General internet search tool with provider abstraction."""
 
-    def __init__(self, provider: Optional[SearchProvider] = None) -> None:
+    def __init__(self, provider: SearchProvider | None = None) -> None:
         super().__init__(
             name="web_search",
             description="Search the internet for real-time information, news, and technical documentation.",
@@ -33,10 +31,10 @@ class WebSearchTool(BaseTool):
     async def run(self, query: str, max_results: int = 5) -> str:
         """Execute search using the configured provider."""
         results = await self.provider.search(query, max_results=max_results)
-        
+
         if not results:
             return f"No search results found for '{query}'."
-            
+
         formatted = [f"Search results for: {query}\n"]
         for i, res in enumerate(results, 1):
             formatted.append(
@@ -44,5 +42,5 @@ class WebSearchTool(BaseTool):
                 f"URL: {res['link']}\n"
                 f"Snippet: {res['snippet']}\n"
             )
-            
+
         return "\n".join(formatted)

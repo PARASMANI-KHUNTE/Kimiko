@@ -6,7 +6,7 @@ import os
 import re
 import shutil
 import tempfile
-from typing import Any, Optional
+from typing import Any
 
 import structlog
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
@@ -71,16 +71,16 @@ async def delete_document(
 async def upload_document(
     user_id: str = Form(...),
     file: UploadFile = File(...),
-    tags: Optional[str] = Form(None),  # Comma-separated tags
+    tags: str | None = Form(None),  # Comma-separated tags
     orchestrator: RequestOrchestrator = Depends(get_orchestrator),
     _auth: dict = Depends(verify_api_key),
 ) -> DocumentIngestResponse:
     """Upload and ingest a document (PDF, Markdown, Text).
-    
+
     The document will be chunked and indexed in semantic memory.
     """
     logger.info("document_upload_received", filename=file.filename, user_id=user_id)
-    
+
     # Check extension
     ext = os.path.splitext(_safe_display_name(file.filename))[1].lower()
     if ext not in [".pdf", ".md", ".markdown", ".txt"]:

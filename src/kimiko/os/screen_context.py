@@ -6,15 +6,16 @@ Handles:
   - Region detection using OpenCV
 """
 
-import os
 import json
 import logging
+import os
+from typing import Any
+
 import cv2
 import numpy as np
 import pytesseract
 import uiautomation as auto
 from PIL import Image
-from typing import Dict, Any, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +44,7 @@ class ScreenContextEngine:
         try:
             if not os.path.exists(TESSERACT_PATH):
                 return "[Error: Tesseract-OCR not found.]"
-            
+
             # Pre-processing
             gray = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2GRAY)
             text = pytesseract.image_to_string(gray)
@@ -53,7 +54,7 @@ class ScreenContextEngine:
             return f"[Error in OCR PIL: {str(e)}]"
 
     @staticmethod
-    def get_ui_elements() -> List[Dict[str, Any]]:
+    def get_ui_elements() -> list[dict[str, Any]]:
         """Extract visible UI elements using Windows uiautomation."""
         elements = []
         try:
@@ -64,8 +65,9 @@ class ScreenContextEngine:
 
             # Traverse child elements (depth=2 for performance)
             def traverse(control, depth=0):
-                if depth > 2: return
-                
+                if depth > 2:
+                    return
+
                 # Filter for useful elements: Buttons, Edits, ListItems, MenuItem
                 control_type = control.ControlTypeName
                 if control_type in ["ButtonControl", "EditControl", "ListItemControl", "MenuItemControl", "TextControl"]:
@@ -75,18 +77,18 @@ class ScreenContextEngine:
                         "type": control_type,
                         "rect": [rect.left, rect.top, rect.right, rect.bottom]
                     })
-                
+
                 for child in control.GetChildren():
                     traverse(child, depth + 1)
 
             traverse(active_window)
         except Exception as e:
             logger.error(f"UI Automation Error: {e}")
-        
+
         return elements[:50] # Limit for token budget
 
     @staticmethod
-    def get_full_context(screenshot_path: Optional[str] = None) -> Dict[str, Any]:
+    def get_full_context(screenshot_path: str | None = None) -> dict[str, Any]:
         """Combine all context sources into a single dictionary."""
         context = {
             "active_app": "Unknown",

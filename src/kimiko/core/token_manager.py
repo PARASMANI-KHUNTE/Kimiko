@@ -179,7 +179,7 @@ class TokenManager:
         image_count: int = 0
     ) -> dict[str, int]:
         """Get the full budget allocation for a model, ensuring total fits window.
-        
+
         Implements Dynamic Budgeting:
         - History budget scales inversely with Image tokens (ratio-based sizing).
         """

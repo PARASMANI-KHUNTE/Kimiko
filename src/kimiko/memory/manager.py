@@ -6,8 +6,9 @@ memory with memory promotion logic (Fix #4 review round 2).
 
 from __future__ import annotations
 
-import structlog
 from datetime import datetime
+
+import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kimiko.memory.conversation_summarizer import ConversationSummarizer
@@ -34,9 +35,9 @@ class MemoryManager:
     # ── Session / Short-Term ──
 
     async def add_message(
-        self, 
-        session_id: str, 
-        message: Message, 
+        self,
+        session_id: str,
+        message: Message,
         request_id: str | None = None,
         user_id: str | None = None
     ) -> None:

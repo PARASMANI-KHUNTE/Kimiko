@@ -1,13 +1,15 @@
 """Terminal tool for OS Agent — communicates with host bridge."""
 
+
 import httpx
 from pydantic import BaseModel, Field
-from typing import Optional
+
 from kimiko.tools.base import BaseTool
+
 
 class TerminalArgs(BaseModel):
     command: str = Field(..., description="The terminal command to execute on the host.")
-    cwd: Optional[str] = Field(None, description="The directory to run the command in.")
+    cwd: str | None = Field(None, description="The directory to run the command in.")
 
 class TerminalTool(BaseTool):
     def __init__(self) -> None:
@@ -21,7 +23,7 @@ class TerminalTool(BaseTool):
     def args_schema(self) -> type[BaseModel]:
         return TerminalArgs
 
-    async def run(self, command: str, cwd: Optional[str] = None) -> str:
+    async def run(self, command: str, cwd: str | None = None) -> str:
         from kimiko.config import get_settings
         from kimiko.tools.os_bridge import get_os_bridge_headers, poll_bridge_approval
 

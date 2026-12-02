@@ -303,21 +303,21 @@ class RetrievalEngine:
             all_results = list(best_by_text.values())
 
         # 5. Rank all results with hybrid scoring
-        MIN_RETRIEVAL_SCORE = 0.65
+        min_retrieval_score = 0.65
         if all_results:
             ranked = self.ranker.rank(all_results)
             ranked = self._resolve_conflicts(ranked)
             # Filter by minimum score threshold to prevent hallucination from weak matches
-            filtered = [r for r in ranked if self._passes_threshold(r, MIN_RETRIEVAL_SCORE)]
-            
+            filtered = [r for r in ranked if self._passes_threshold(r, min_retrieval_score)]
+
             if not filtered and ranked:
                 logger.warning(
                     "all_results_filtered_below_threshold",
                     top_score=ranked[0].get("final_score"),
                 )
-            
+
             ranked = filtered[:top_k]
-            
+
             # PHASE 5.7: Conflict Resolution Support
             # Sort final context strictly by recency (newest first) so the LLM
             # sees the most recent conflicting memories first (trusts FIRST rule).
@@ -331,7 +331,7 @@ class RetrievalEngine:
             score_val = r.get("final_score")
             if score_val is None:
                 score_val = r.get("score", 0.0)
-                
+
             results.append(RetrievalResult(
                 text=str(r.get("text", "")),
                 score=float(score_val or 0.0),

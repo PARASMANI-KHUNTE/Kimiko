@@ -32,7 +32,7 @@ class ModelScheduler:
 
     async def _configure_keep_alive(self, model_name: str, keep_alive: str) -> None:
         """Validates and configures model with proper warm-up before setting keep_alive."""
-        
+
         # Step 1: Verify model exists in Ollama before attempting to use it
         async with httpx.AsyncClient(timeout=5.0) as client:
             try:
@@ -50,7 +50,7 @@ class ModelScheduler:
                     error=str(e)
                 )
                 return
-        
+
         if not model_exists:
             logger.warning(
                 "model_not_found_in_ollama",
@@ -62,14 +62,14 @@ class ModelScheduler:
                 f"Model '{model_name}' is not available in Ollama. "
                 f"Please run `ollama pull {model_name}` first."
             )
-        
+
         # Step 2: Schedule keep_alive with a minimal prompt to ensure warm state
         payload = {
             "model": model_name,
             "prompt": "test",  # Minimal prompt triggers warm state properly
             "keep_alive": keep_alive
         }
-        
+
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 res = await client.post(self.api_url, json=payload)

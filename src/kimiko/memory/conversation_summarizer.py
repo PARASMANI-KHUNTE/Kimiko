@@ -12,7 +12,7 @@ from kimiko.services.llm import get_llm_service
 
 logger = structlog.get_logger(__name__)
 
-SUMMARIZE_PROMPT = """Summarize the following conversation concisely. 
+SUMMARIZE_PROMPT = """Summarize the following conversation concisely.
 Capture the key topics discussed, any decisions made, and important context.
 Keep the summary under 200 words.
 

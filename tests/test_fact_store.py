@@ -1,12 +1,12 @@
 """Unit tests for FactStore."""
 
-import uuid
 import unittest
+import uuid
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
-from datetime import datetime, timedelta, timezone
 
-from kimiko.memory.fact_store import FactStore
 from kimiko.memory.fact_extraction import ExtractedFact
+from kimiko.memory.fact_store import FactStore
 from kimiko.models.database import UserFact
 
 
@@ -78,7 +78,7 @@ class TestFactStore(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.session.execute.await_count, 1)
 
     async def test_apply_decay(self):
-        old = datetime.now(timezone.utc) - timedelta(days=10)
+        old = datetime.now(UTC) - timedelta(days=10)
         fact = UserFact(
             user_id=uuid.UUID(self.user_id),
             category="preference",

@@ -20,7 +20,6 @@ from kimiko.core.token_manager import TokenManager
 from kimiko.models.schemas import Intent, Message, Role
 from kimiko.services.embedding import EmbeddingService
 
-
 # ── TTLCache ──
 
 

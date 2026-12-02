@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
@@ -12,13 +12,13 @@ from pydantic import BaseModel, Field, model_validator
 # ── Enums ──
 
 
-class Role(str, Enum):
+class Role(StrEnum):
     SYSTEM = "system"
     USER = "user"
     ASSISTANT = "assistant"
 
 
-class Intent(str, Enum):
+class Intent(StrEnum):
     CHAT = "chat"
     CODE = "code"
     QUESTION = "question"
@@ -30,7 +30,7 @@ class Intent(str, Enum):
     DOCUMENT_QUERY = "document_query"
 
 
-class StreamEventType(str, Enum):
+class StreamEventType(StrEnum):
     TOKEN = "token"
     DONE = "done"
     ERROR = "error"

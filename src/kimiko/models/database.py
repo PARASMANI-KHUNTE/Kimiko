@@ -138,12 +138,12 @@ class UserFact(Base):
     )
     category: Mapped[str] = mapped_column(String(50), nullable=False)  # preference, fact, persona
     fact: Mapped[str] = mapped_column(Text, nullable=False)
-    
+
     confidence_score: Mapped[float] = mapped_column(default=1.0)
     verification_count: Mapped[int] = mapped_column(default=1)
-    
+
     importance: Mapped[float] = mapped_column(default=0.5)
-    
+
     last_seen: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -182,13 +182,13 @@ class UserActivity(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
-    
+
     app_name: Mapped[str | None] = mapped_column(String(100))
     file_path: Mapped[str | None] = mapped_column(Text)
     action: Mapped[str] = mapped_column(String(50))   # open, close, edit, run
-    
+
     metadata_json: Mapped[dict | None] = mapped_column(Text) # Additional JSON context
-    
+
     timestamp: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

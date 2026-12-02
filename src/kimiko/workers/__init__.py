@@ -30,6 +30,6 @@ celery_app.conf.update(
 )
 
 # ── Import Workers to Register Tasks ──
-import kimiko.workers.embedding_worker
-import kimiko.workers.memory_worker
-import kimiko.workers.fact_worker
+import kimiko.workers.embedding_worker  # noqa: E402, F401
+import kimiko.workers.fact_worker  # noqa: E402, F401
+import kimiko.workers.memory_worker  # noqa: E402, F401

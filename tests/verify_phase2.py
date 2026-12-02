@@ -1,9 +1,8 @@
 """Phase 2 Verification Script — Kimiko AI Tools & Agents."""
 
-import asyncio
 import os
+
 import requests
-import json
 
 BASE_URL = "http://localhost:8000/v1"
 API_KEY = "test-api-key"
@@ -15,7 +14,7 @@ def test_document_upload():
     # Create a dummy markdown file
     with open("test_doc.md", "w") as f:
         f.write("# Kimiko Architecture\nKimiko uses LangGraph for agent reasoning and Qdrant for semantic memory.")
-    
+
     with open("test_doc.md", "rb") as f:
         response = requests.post(
             f"{BASE_URL}/documents/upload",
@@ -23,7 +22,7 @@ def test_document_upload():
             files={"file": f},
             data={"user_id": USER_ID, "tags": "verify,test"}
         )
-    
+
     os.remove("test_doc.md")
     print(f"Status Code: {response.status_code}")
     print(f"Response: {response.json()}")

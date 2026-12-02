@@ -1,12 +1,13 @@
-import unittest
-import httpx
-import os
-import io
 import base64
+import io
+import os
+import unittest
+
+import httpx
 import pytest
 
 PIL = pytest.importorskip("PIL")
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw  # noqa: E402
 
 API_URL = os.getenv("API_URL", "http://localhost:8000/v1")
 
@@ -16,7 +17,7 @@ class TestMultimodalAgent(unittest.TestCase):
     def test_multimodal_reasoning_and_tools(self):
         """Test Vision -> Reasoning -> Tool Usage pipeline."""
         print("\n--- Testing Vision to Tool Pipeline ---")
-        
+
         # 1. Create a synthetic circuit board image
         img = Image.new('RGB', (400, 400), color='forestgreen')
         d = ImageDraw.Draw(img)
@@ -26,20 +27,20 @@ class TestMultimodalAgent(unittest.TestCase):
         d.rectangle([110, 140, 130, 150], fill="silver") # Pins
         d.rectangle([140, 140, 160, 150], fill="silver")
         d.rectangle([270, 140, 290, 150], fill="silver")
-        
+
         buffered = io.BytesIO()
         img.save(buffered, format="JPEG")
         img_str = base64.b64encode(buffered.getvalue()).decode("utf-8")
-        
+
         # 2. Ask the agent to analyze AND search
         payload = {
             "goal": "I have attached an image natively to this request. Look closely at The Attached Image. Identify the primary microchip in this image. Once you have identified it, use the web search tool to find a short summary of its capabilities.",
             "images": [img_str],
             "max_steps": 5
         }
-        
+
         headers = {"X-API-Key": "test-key-123"}
-        
+
         # 3. Increase timeout heavily for large context multimodal tool loops
         try:
             with httpx.Client(timeout=180.0) as client:

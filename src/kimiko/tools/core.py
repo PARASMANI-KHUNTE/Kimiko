@@ -5,12 +5,10 @@ from __future__ import annotations
 import ast
 import operator
 import os
-from typing import List
 
 from pydantic import BaseModel, Field
 
 from kimiko.tools.base import BaseTool
-
 
 # ── Calculator ──
 
@@ -93,7 +91,7 @@ class FileReadInput(BaseModel):
 class FileSystemTool(BaseTool):
     """Read-only file system access with path sandboxing."""
 
-    def __init__(self, allowed_paths: List[str]) -> None:
+    def __init__(self, allowed_paths: list[str]) -> None:
         super().__init__(
             name="read_file",
             description="Read the contents of a file from the local system (Read-Only).",
@@ -112,15 +110,15 @@ class FileSystemTool(BaseTool):
     async def run(self, path: str) -> str:
         if not self._is_safe(path):
             return f"Error: Access denied to path '{path}'. Outside of sandbox."
-            
+
         if not os.path.exists(path):
             return f"Error: File '{path}' does not exist."
-            
+
         if os.path.isdir(path):
             return f"Error: '{path}' is a directory. Use list_dir (not yet implemented)."
 
         try:
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, encoding="utf-8") as f:
                 content = f.read()
             return content
         except Exception as e:
