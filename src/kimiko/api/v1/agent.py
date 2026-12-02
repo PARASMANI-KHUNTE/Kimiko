@@ -96,3 +96,16 @@ async def run_agent_task(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Agent execution failed: {str(e)}"
         )
+
+
+@router.get("/activity")
+async def get_tool_activity(
+    limit: int = 25,
+    orchestrator: RequestOrchestrator = Depends(get_orchestrator),
+    _auth: dict = Depends(verify_api_key),
+) -> dict[str, Any]:
+    """Return recent tool execution audit entries (newest first)."""
+    executor = getattr(getattr(orchestrator, "agent_engine", None), "executor", None)
+    audit_log = list(getattr(executor, "audit_log", []))
+    audit_log.reverse()
+    return {"activity": audit_log[: max(1, min(limit, 100))]}

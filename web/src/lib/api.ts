@@ -41,7 +41,19 @@ export interface Plugin {
     name: string;
     version: string;
     author: string;
+    description?: string;
     capabilities: string[];
+    enabled?: boolean;
+    tools?: string[];
+}
+
+export interface ToolActivityEntry {
+    timestamp: string;
+    tool: string;
+    arguments: Record<string, unknown>;
+    duration_ms: number;
+    status: string;
+    error_preview?: string | null;
 }
 
 /** Read a useful error message out of a failed response. */
@@ -134,6 +146,46 @@ export async function getPlugins(): Promise<Plugin[]> {
     if (!resp.ok) throw new Error(await describeError(resp));
     const data = await resp.json();
     return Array.isArray(data.plugins) ? (data.plugins as Plugin[]) : [];
+}
+
+export async function togglePlugin(name: string, enabled?: boolean): Promise<Plugin> {
+    const resp = await fetchWithTimeout(
+        `${API_BASE}/api/v1/plugins/${encodeURIComponent(name)}/toggle`,
+        {
+            method: "POST",
+            headers: JSON_HEADERS,
+            body: JSON.stringify(enabled === undefined ? {} : { enabled }),
+        }
+    );
+    if (!resp.ok) throw new Error(await describeError(resp));
+    return resp.json();
+}
+
+export async function reloadPlugins(): Promise<{
+    status: string;
+    plugins: Plugin[];
+    count: number;
+}> {
+    const resp = await fetchWithTimeout(`${API_BASE}/api/v1/plugins/reload`, {
+        method: "POST",
+        headers: JSON_HEADERS,
+    });
+    if (!resp.ok) throw new Error(await describeError(resp));
+    return resp.json();
+}
+
+export async function getToolActivity(limit: number = 25): Promise<ToolActivityEntry[]> {
+    try {
+        const resp = await fetchWithTimeout(
+            `${API_BASE}/api/v1/agent/activity?limit=${limit}`,
+            { headers: JSON_HEADERS }
+        );
+        if (!resp.ok) return [];
+        const data = await resp.json();
+        return Array.isArray(data.activity) ? (data.activity as ToolActivityEntry[]) : [];
+    } catch {
+        return [];
+    }
 }
 
 type ParsedSse =

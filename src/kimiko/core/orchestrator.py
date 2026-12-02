@@ -89,10 +89,29 @@ class RequestOrchestrator:
         loaded_plugins = self.plugin_manager.load_plugins()
         logger.info("plugins_loaded", count=loaded_plugins)
 
-        self.agent_engine = AgentEngine(self.tool_registry)
+        from kimiko.tools.executor import ToolExecutor
+
+        self.tool_executor = ToolExecutor(
+            allowed_paths=["./"],
+            audit_recorder=self._record_tool_audit,
+        )
+        self.agent_engine = AgentEngine(self.tool_registry, executor=self.tool_executor)
         self.vision_engine = VisionEngine()
 
         self.scheduler = ModelScheduler()
+
+    async def _record_tool_audit(self, entry: dict[str, Any]) -> None:
+        """Persist tool execution audit entries to UserActivity."""
+        from kimiko.db.session import session_scope
+
+        async with session_scope() as db:
+            await self.memory.record_activity(
+                db=db,
+                user_id=resolve_user_id(None),
+                action="tool_execute",
+                app_name=entry.get("tool"),
+                metadata=entry,
+            )
 
     async def _validate_citations(self, response: str, results: list[Any]) -> str:
         """Heuristic to ensure citations match retrieved sources."""
