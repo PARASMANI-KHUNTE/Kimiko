@@ -2,7 +2,7 @@
 
 import httpx
 from pydantic import BaseModel, Field
-from typing import Optional, Dict, Any
+from typing import Optional
 from kimiko.tools.base import BaseTool
 
 class TerminalArgs(BaseModel):

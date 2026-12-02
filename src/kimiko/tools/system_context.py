@@ -2,7 +2,7 @@
 
 import httpx
 from pydantic import BaseModel, Field
-from typing import Optional, Dict, Any
+from typing import Dict, Any
 from kimiko.tools.base import BaseTool
 
 class ContextArgs(BaseModel):

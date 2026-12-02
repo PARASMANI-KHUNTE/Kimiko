@@ -9,7 +9,7 @@ Handles:
 import subprocess
 import shlex
 import logging
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 

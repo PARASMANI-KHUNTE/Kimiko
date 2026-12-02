@@ -4,11 +4,8 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 
-from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from kimiko.api.middleware.auth import verify_api_key
-from kimiko.api.middleware.rate_limit import rate_limit_middleware
 from kimiko.core.orchestrator import RequestOrchestrator
 from kimiko.db.session import get_db
 

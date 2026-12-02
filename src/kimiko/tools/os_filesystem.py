@@ -2,7 +2,7 @@
 
 import httpx
 from pydantic import BaseModel, Field
-from typing import Optional, Dict, Any, List
+from typing import Optional, Any
 from kimiko.tools.base import BaseTool
 
 class FileArgs(BaseModel):

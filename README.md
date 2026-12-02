@@ -29,6 +29,20 @@ docker compose up -d
 # http://localhost:8000/docs
 ```
 
+### 3. Production Schema Migration
+In production, Alembic is the sole schema authority. Set `KIMIKO_ENV=production` and `KIMIKO_AUTO_CREATE_SCHEMA=false`. Apply migrations:
+
+```bash
+alembic upgrade head
+```
+
+In development, the API bootstraps missing tables at startup via `Base.metadata.create_all` and seeds a local default user (username `default`, UUID `11111111-1111-1111-1111-111111111111`). This is controlled by `KIMIKO_AUTO_CREATE_SCHEMA` (default `true` in development).
+
+- **Dev**: `KIMIKO_AUTO_CREATE_SCHEMA=true` (default) — tables auto-created on startup.
+- **Prod**: `KIMIKO_AUTO_CREATE_SCHEMA=false` — run `alembic upgrade head` after deployment.
+
+See the [deployment docs](docs/deployment.md) for the full migration chain.
+
 ---
 
 ## 2. Core Technology Stack
@@ -38,14 +52,14 @@ docker compose up -d
 - **Web Framework**: FastAPI (Asynchronous, high-performance)
 - **Agent Orchestration**: LangGraph & LangChain (For stateful, multi-step agent logic)
 - **AI Models**: 
-  - **Ollama**: Local model runner (serving Qwen2.5, Qwen2-VL)
+  - **Ollama**: Local model runner (serving Qwen 3.5 multimodal & EmbeddingGemma 2)
   - **Whisper**: Speech-to-Text (STT)
   - **Piper**: Text-to-Speech (TTS)
 - **Task Queue**: Celery with Redis (For background fact extraction and maintenance)
 
 ### Frontend
 - **Framework**: Next.js (React 19)
-- **STyling**: Tailwind CSS 4.0
+- **Styling**: Tailwind CSS 4.0
 - **Language**: TypeScript
 
 ### Data & Infrastructure
@@ -99,6 +113,8 @@ graph TD
     R --> S[Streaming Engine]
     S --> T[User Response]
 ```
+
+**Schema note**: The diagram above illustrates the dev flow where `Base.metadata.create_all` bootstraps tables on first start. In production, set `KIMIKO_ENV=production` and `KIMIKO_AUTO_CREATE_SCHEMA=false`, then run `alembic upgrade head` to apply the migration chain (`5f8a1c2d3e4b` → `904f1b76fdd3` → `b7c9d1e2f3a4`). The migrations are idempotent and safe to re-run.
 
 ### Key Subsystems:
 1.  **Memory Manager**: Mimics human recall with three tiers (Short, Middle, Long term).
@@ -324,7 +340,29 @@ kimiko chat
 
 ---
 
-## 6. Development Workflow
+## 6. Configuration & Security Model
+
+### Key Environment Variables (`.env`)
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `KIMIKO_ENV` | `development` | Runtime mode (`development` or `production`). |
+| `KIMIKO_API_SECRET_KEY` | `change-me-in-production` | Master API bearer token; production rejects the default value. |
+| `KIMIKO_AUTO_CREATE_SCHEMA` | `true` | Auto-create missing tables & seed `default` user on startup (forced `false` in production). |
+| `KIMIKO_OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Ollama host endpoint (`KIMIKO_DOCKER_OLLAMA_BASE_URL` for Docker). |
+| `KIMIKO_DEFAULT_MODEL` | `qwen3.5:4b` | Primary multimodal chat/agent/vision model. |
+| `KIMIKO_EMBEDDING_MODEL` | `embeddinggemma-2:270m` | 768-d embedding model for semantic memory. |
+| `KIMIKO_OS_BRIDGE_TOKEN` | *(auto-generated)* | Shared bearer token for the local OS bridge service. |
+| `KIMIKO_OS_ALLOWED_ORIGINS` | `file://` / Electron | Comma-separated extra CORS origins for the OS bridge. |
+
+### Security Model
+- **API Authentication**: Protected routes validate `Authorization: Bearer <token>` against `KIMIKO_API_SECRET_KEY` (constant-time comparison) or bcrypt-hashed keys in PostgreSQL (`api_keys`), cached in Redis by full SHA-256 token hash. In `development`, unauthenticated requests fall back to `dev-user`.
+- **Web Dashboard Proxy**: The Next.js UI forwards `/api/v1/*` requests through a server-side route (`web/src/app/api/v1/[...path]/route.ts`) that injects `KIMIKO_API_KEY` server-side so credentials never reach the browser.
+- **Rate Limiting & Uploads**: Redis sliding-window Lua scripts enforce per-IP RPM, hourly agent step budgets, and per-request token limits; document uploads use server-generated temp paths and audio uploads enforce size caps.
+- **OS Bridge Isolation**: Local OS bridge requests require `KIMIKO_OS_BRIDGE_TOKEN` and reject unauthorized browser origins; terminal actions require explicit approval bound to server secrets.
+
+---
+
+## 7. Development Workflow
 - **Adding a Plugin**: Create a new module in `src/kimiko/plugins/installed/` following the `base.py` interface.
 - **Database Changes**: Modify models in `src/kimiko/db/models/` and run `alembic revision --autogenerate`.
 - **Testing**: Run `pytest` from the root directory to execute the automated test suite.
