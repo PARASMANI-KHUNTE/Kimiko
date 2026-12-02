@@ -1,4 +1,4 @@
-"""Regression tests for the Alembic revision chain (issue #9)."""
+"""Regression tests for the Alembic revision chain (issue #9, issue #32)."""
 
 from __future__ import annotations
 
@@ -9,46 +9,91 @@ from alembic.script import ScriptDirectory
 
 from alembic import command
 from kimiko.config import Environment, get_settings
+from kimiko.models.database import Base
 
 BASE_REVISION = "5f8a1c2d3e4b"
 USER_FACT_REVISION = "904f1b76fdd3"
 HEAD_REVISION = "b7c9d1e2f3a4"
 
 
-def _script_directory() -> ScriptDirectory:
+def _alembic_config() -> Config:
     root = Path(__file__).resolve().parents[1]
     config = Config(str(root / "alembic.ini"))
     config.set_main_option("script_location", str(root / "alembic"))
-    return ScriptDirectory.from_config(config)
+    return config
+
+
+def _script_directory() -> ScriptDirectory:
+    return ScriptDirectory.from_config(_alembic_config())
 
 
 def test_revision_chain_starts_with_core_tables():
     script = _script_directory()
 
     assert script.get_heads() == [HEAD_REVISION]
-    revisions = {revision.revision: revision for revision in script.walk_revisions()}
+    ordered = list(script.walk_revisions())
+    assert [rev.revision for rev in ordered] == [
+        HEAD_REVISION,
+        USER_FACT_REVISION,
+        BASE_REVISION,
+    ]
+    revisions = {revision.revision: revision for revision in ordered}
 
     base = revisions[BASE_REVISION]
     assert base.down_revision is None
-    assert "users" in Path(base.path).read_text(encoding="utf-8")
-    assert "api_keys" in Path(base.path).read_text(encoding="utf-8")
-    assert "memories" in Path(base.path).read_text(encoding="utf-8")
-    assert "user_activity" in Path(base.path).read_text(encoding="utf-8")
+    base_source = Path(base.path).read_text(encoding="utf-8")
+    for table in ("users", "api_keys", "memories", "user_activity"):
+        assert table in base_source
 
     assert revisions[USER_FACT_REVISION].down_revision == BASE_REVISION
     assert revisions[HEAD_REVISION].down_revision == USER_FACT_REVISION
 
 
-def test_offline_upgrade_builds_complete_schema(capsys):
-    root = Path(__file__).resolve().parents[1]
-    config = Config(str(root / "alembic.ini"))
-    config.set_main_option("script_location", str(root / "alembic"))
+def test_offline_upgrade_builds_complete_schema(capsys, monkeypatch):
+    monkeypatch.setenv(
+        "KIMIKO_DATABASE_URL",
+        "postgresql+asyncpg://kimiko:kimiko@localhost:5432/kimiko",
+    )
+    config = _alembic_config()
 
     command.upgrade(config, "head", sql=True)
     sql = capsys.readouterr().out
 
-    for table in ("users", "api_keys", "memories", "user_activity", "user_facts"):
+    expected_tables = set(Base.metadata.tables.keys())
+    assert expected_tables == {"users", "api_keys", "memories", "user_activity", "user_facts"}
+    for table in sorted(expected_tables):
         assert f"CREATE TABLE IF NOT EXISTS {table}" in sql
+
+    expected_indexes = {
+        index.name
+        for table in Base.metadata.tables.values()
+        for index in table.indexes
+        if index.name
+    }
+    for index_name in sorted(expected_indexes):
+        assert f"CREATE INDEX IF NOT EXISTS {index_name}" in sql or (
+            f"CREATE UNIQUE INDEX IF NOT EXISTS {index_name}" in sql
+        )
+
+    assert "11111111-1111-1111-1111-111111111111" in sql
+
+
+def test_offline_downgrade_reverses_complete_schema(capsys, monkeypatch):
+    monkeypatch.setenv(
+        "KIMIKO_DATABASE_URL",
+        "postgresql+asyncpg://kimiko:kimiko@localhost:5432/kimiko",
+    )
+    config = _alembic_config()
+
+    command.downgrade(config, f"{HEAD_REVISION}:base", sql=True)
+    sql = capsys.readouterr().out
+
+    for table in Base.metadata.tables:
+        assert f"DROP TABLE IF EXISTS {table}" in sql
+    for table in Base.metadata.tables.values():
+        for index in table.indexes:
+            if index.name:
+                assert f"DROP INDEX IF EXISTS {index.name}" in sql
 
 
 def test_production_disables_startup_schema_creation(monkeypatch):
