@@ -11,9 +11,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kimiko.api.deps import get_db_session, get_orchestrator
-from kimiko.api.middleware.auth import verify_api_key
+from kimiko.api.middleware.auth import authorize_user_id, verify_api_key
 from kimiko.core.orchestrator import RequestOrchestrator
-from kimiko.db.bootstrap import resolve_user_id
 from kimiko.models.database import User
 from kimiko.models.schemas import MemoryCreate, MemoryResponse, MemorySearchRequest
 
@@ -25,13 +24,14 @@ async def create_memory(
     body: MemoryCreate,
     orchestrator: RequestOrchestrator = Depends(get_orchestrator),
     db: AsyncSession = Depends(get_db_session),
-    _auth: dict = Depends(verify_api_key),
+    auth: dict = Depends(verify_api_key),
 ) -> dict:
     """Store a new persistent memory."""
     request_id = structlog.contextvars.get_contextvars().get("request_id")
+    effective_user_id = authorize_user_id(auth, body.user_id)
     memory_id = await orchestrator.memory.store_memory(
         db=db,
-        user_id=resolve_user_id(body.user_id),
+        user_id=effective_user_id,
         text=body.text,
         tags=body.tags,
         memory_type=body.memory_type,
@@ -64,7 +64,7 @@ async def get_user_facts(
     category: str | None = None,
     limit: int = 100,
     db: AsyncSession = Depends(get_db_session),
-    _auth: dict = Depends(verify_api_key),
+    auth: dict = Depends(verify_api_key),
 ) -> dict[str, Any]:
     """Return structured long-term facts for a user.
 
@@ -73,7 +73,8 @@ async def get_user_facts(
     """
     from kimiko.memory.fact_store import FactStore
 
-    user_uuid = await _resolve_user_uuid(db, user_id)
+    effective_user_id = authorize_user_id(auth, user_id)
+    user_uuid = await _resolve_user_uuid(db, effective_user_id)
     if user_uuid is None:
         return {"facts": []}
 
@@ -105,10 +106,11 @@ async def get_memories(
     limit: int = 20,
     orchestrator: RequestOrchestrator = Depends(get_orchestrator),
     db: AsyncSession = Depends(get_db_session),
-    _auth: dict = Depends(verify_api_key),
+    auth: dict = Depends(verify_api_key),
 ) -> list[dict]:
     """Retrieve memories for a user."""
-    user_uuid = await _resolve_user_uuid(db, user_id)
+    effective_user_id = authorize_user_id(auth, user_id)
+    user_uuid = await _resolve_user_uuid(db, effective_user_id)
     if user_uuid is None:
         return []
     return await orchestrator.memory.retrieve_memories(
@@ -120,13 +122,14 @@ async def get_memories(
 async def search_memories(
     body: MemorySearchRequest,
     orchestrator: RequestOrchestrator = Depends(get_orchestrator),
-    _auth: dict = Depends(verify_api_key),
+    auth: dict = Depends(verify_api_key),
 ) -> list[dict]:
     """Semantic search across memories."""
     request_id = structlog.contextvars.get_contextvars().get("request_id")
+    effective_user_id = authorize_user_id(auth, body.user_id)
     results = await orchestrator.memory.search(
         query=body.query,
-        user_id=resolve_user_id(body.user_id),
+        user_id=effective_user_id,
         top_k=body.top_k,
         request_id=request_id,
     )
@@ -138,9 +141,18 @@ async def delete_memory(
     memory_id: str,
     orchestrator: RequestOrchestrator = Depends(get_orchestrator),
     db: AsyncSession = Depends(get_db_session),
-    _auth: dict = Depends(verify_api_key),
+    auth: dict = Depends(verify_api_key),
 ) -> None:
     """Delete a memory."""
+    if auth.get("role") == "user":
+        long_term = getattr(orchestrator.memory, "long_term", None)
+        if long_term is not None:
+            record = await long_term.get_by_id(db, memory_id)
+            if record is not None and str(record.user_id) != authorize_user_id(auth):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Cannot delete another user's memory",
+                )
     deleted = await orchestrator.memory.delete_memory(db=db, memory_id=memory_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Memory not found")

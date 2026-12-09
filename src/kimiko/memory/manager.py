@@ -44,7 +44,7 @@ class MemoryManager:
         """Add a message to the session conversation history."""
         # ``add_message`` returns the new list length, so we can skip the extra
         # LLEN round-trip the old ``needs_summarization`` call performed.
-        length = await self.short_term.add_message(session_id, message)
+        length = await self.short_term.add_message(session_id, message, user_id=user_id)
 
         from kimiko.config import get_settings
         if length >= get_settings().conversation_summary_threshold:

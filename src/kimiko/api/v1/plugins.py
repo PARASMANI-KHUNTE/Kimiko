@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 
 from kimiko.api.deps import get_orchestrator
-from kimiko.api.middleware.auth import verify_api_key
+from kimiko.api.middleware.auth import require_admin, verify_api_key
 from kimiko.core.orchestrator import RequestOrchestrator
 
 router = APIRouter(prefix="/plugins", tags=["plugins"])
@@ -32,7 +32,7 @@ async def list_plugins(
 @router.post("/reload")
 async def reload_plugins(
     orchestrator: RequestOrchestrator = Depends(get_orchestrator),
-    _auth: dict = Depends(verify_api_key),
+    _auth: dict = Depends(require_admin),
 ) -> dict[str, Any]:
     """Hot-reload all plugins from disk while preserving enabled/disabled state."""
     plugins = orchestrator.plugin_manager.reload_plugins()
@@ -44,7 +44,7 @@ async def toggle_plugin(
     name: str,
     body: PluginToggleRequest | None = None,
     orchestrator: RequestOrchestrator = Depends(get_orchestrator),
-    _auth: dict = Depends(verify_api_key),
+    _auth: dict = Depends(require_admin),
 ) -> dict[str, Any]:
     """Enable or disable a plugin at runtime."""
     enabled = body.enabled if body is not None else None
