@@ -1,6 +1,6 @@
 """System Context tool for OS Agent — retrieves screen OCR and UI tree."""
 
-from typing import Any
+import json
 
 import httpx
 from pydantic import BaseModel, Field
@@ -23,7 +23,7 @@ class SystemContextTool(BaseTool):
     def args_schema(self) -> type[BaseModel]:
         return ContextArgs
 
-    async def run(self, detailed: bool = True) -> dict[str, Any]:
+    async def run(self, detailed: bool = True) -> str:
         from kimiko.config import get_settings
         from kimiko.tools.os_bridge import get_os_bridge_headers
 
@@ -34,7 +34,7 @@ class SystemContextTool(BaseTool):
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get(url, headers=get_os_bridge_headers())
                 if resp.status_code == 200:
-                    return resp.json()
-                return {"error": f"Bridge returned {resp.status_code}"}
+                    return json.dumps(resp.json())
+                return json.dumps({"error": f"Bridge returned {resp.status_code}"})
         except Exception as e:
-            return {"error": f"Failed to reach system bridge: {str(e)}"}
+            return json.dumps({"error": f"Failed to reach system bridge: {str(e)}"})

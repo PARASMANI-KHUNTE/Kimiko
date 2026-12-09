@@ -12,6 +12,8 @@ class TerminalArgs(BaseModel):
     cwd: str | None = Field(None, description="The directory to run the command in.")
 
 class TerminalTool(BaseTool):
+    timeout: float = 135.0
+
     def __init__(self) -> None:
         super().__init__(
             name="terminal_run",

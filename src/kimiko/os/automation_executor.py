@@ -1,5 +1,6 @@
 """Automation Executor — controls Windows applications via pywinauto."""
 
+import re
 import time
 from typing import Any
 
@@ -64,7 +65,7 @@ class AutomationExecutor:
 
         desktop = Desktop(backend="uia")
         # Find window containing the title (case insensitive regex roughly)
-        windows = desktop.windows(title_re=f".*{title}.*", visible_only=True)
+        windows = desktop.windows(title_re=f".*{re.escape(title)}.*", visible_only=True)
 
         if not windows:
             return f"Error: No visible window found matching '{title}'."
@@ -88,7 +89,7 @@ class AutomationExecutor:
             return "Error: Parent window title is required for targeting."
 
         desktop = Desktop(backend="uia")
-        windows = desktop.windows(title_re=f".*{title}.*", visible_only=True)
+        windows = desktop.windows(title_re=f".*{re.escape(title)}.*", visible_only=True)
 
         if not windows:
             return f"Error: Target window matching '{title}' not found."

@@ -258,3 +258,45 @@ def test_filesystem_tool_blocks_sibling_prefix_escape(tmp_path):
     tool = FileSystemTool([str(allowed)])
     assert tool._is_safe(str(allowed / "ok.txt")) is True
     assert tool._is_safe(str(sibling / "key.txt")) is False
+
+
+def test_os_filesystem_tool_schema_includes_action():
+    from kimiko.tools.os_filesystem import FileArgs
+
+    schema = FileArgs(action="read", path="/tmp/test.txt")
+    assert schema.action == "read"
+
+
+def test_system_context_tool_returns_json_string(monkeypatch):
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock, MagicMock
+
+    from kimiko.tools.system_context import SystemContextTool
+
+    fake_resp = MagicMock()
+    fake_resp.status_code = 200
+    fake_resp.json.return_value = {"window": "Editor", "clipboard": "hi"}
+
+    fake_client = AsyncMock()
+    fake_client.get.return_value = fake_resp
+    fake_client.__aenter__.return_value = fake_client
+    fake_client.__aexit__.return_value = None
+
+    monkeypatch.setattr("httpx.AsyncClient", lambda **_kwargs: fake_client)
+
+    out = asyncio.run(SystemContextTool().run(detailed=False))
+    assert isinstance(out, str)
+    assert json.loads(out)["window"] == "Editor"
+
+
+def test_agent_engine_act_appends_observation_for_unknown_tool():
+    import asyncio
+
+    from kimiko.agents.engine import AgentEngine
+    from kimiko.tools.registry import ToolRegistry
+
+    engine = AgentEngine(tool_registry=ToolRegistry())
+    res = asyncio.run(engine.act({"action": "missing_tool", "action_input": {}, "trace": []}))
+    assert "Observation:" in res["messages"][0].content
+    assert "missing_tool" in res["observation"]

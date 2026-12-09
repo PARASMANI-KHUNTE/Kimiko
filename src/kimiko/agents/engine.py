@@ -215,11 +215,21 @@ class AgentEngine:
         tool_input = state.get("action_input", {})
 
         if not tool_name:
-            return {"observation": "Error: No action specified."}
+            err = "Error: No action specified."
+            return {
+                "observation": err,
+                "messages": [HumanMessage(content=f"Observation: {err}")],
+                "trace": (state.get("trace") or []) + [f"Observation: {err}"],
+            }
 
         tool = self.registry.get_tool(tool_name)
         if not tool:
-            return {"observation": f"Error: Tool '{tool_name}' not found."}
+            err = f"Error: Tool '{tool_name}' not found."
+            return {
+                "observation": err,
+                "messages": [HumanMessage(content=f"Observation: {err}")],
+                "trace": (state.get("trace") or []) + [f"Observation: {err}"],
+            }
 
         observation = await self.executor.execute(tool, **tool_input)
 

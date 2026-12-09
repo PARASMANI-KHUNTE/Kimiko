@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 import uuid
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -47,6 +47,7 @@ SENSITIVE_PATTERNS = [
 ]
 
 # ── Shared State ──
+STATE_LOCK = threading.RLock()
 STATE = {
     "active_window": "Unknown",
     "clipboard": "",
@@ -460,7 +461,9 @@ class ContextServer(BaseHTTPRequestHandler):
             pass
 
         elif path == "/approval/pending":
-            self._json_response({"pending": STATE["pending_action"]})
+            with STATE_LOCK:
+                pending = STATE["pending_action"]
+            self._json_response({"pending": pending})
 
         elif path == "/suggestions/pending":
             self._json_response({"pending": _get_pending_suggestion()})
@@ -477,23 +480,36 @@ class ContextServer(BaseHTTPRequestHandler):
 
         if self.path == "/query":
             q = payload.get("query")
-            STATE["last_response"] = ""
-            STATE["query"] = q
+            with STATE_LOCK:
+                STATE["last_response"] = ""
+                STATE["query"] = q
             timeout = 120
             start = time.time()
-            while not STATE["last_response"] and time.time() - start < timeout:
+            while time.time() - start < timeout:
+                with STATE_LOCK:
+                    resp_text = STATE["last_response"]
+                if resp_text:
+                    break
                 time.sleep(0.5)
-            resp_text = STATE["last_response"] or "Timeout waiting for Kimiko."
+            with STATE_LOCK:
+                resp_text = STATE["last_response"] or "Timeout waiting for Kimiko."
             self._json_response({"response": resp_text})
 
         elif self.path == "/terminal/run":
             cmd = payload.get("command")
+            cwd = payload.get("cwd")
             if not cmd:
                 return self._json_response({"error": "No command"}, 400)
+            if cwd is not None:
+                if not isinstance(cwd, str) or not cwd.strip():
+                    return self._json_response({"error": "Invalid cwd"}, 400)
+                if not _is_bridge_path_safe(cwd):
+                    return self._json_response({"error": "Access denied: cwd outside allowed roots"}, 403)
 
             # Logic: If it's safe (whitelisted), we can decide to run it immediately or ask.
             # For now, let's ASK for everything to be ultra-safe.
-            action_id = self._queue_action("terminal", command=cmd)
+            with STATE_LOCK:
+                action_id = self._queue_action("terminal", command=cmd, cwd=cwd)
             self._json_response({"action_id": action_id, "status": "pending"})
 
         elif self.path == "/files/write":
@@ -513,54 +529,60 @@ class ContextServer(BaseHTTPRequestHandler):
             self._json_response({"action_id": action_id, "status": "pending"})
 
         elif self.path == "/approval/confirm":
-            if not self._confirmation_valid(payload):
-                return self._json_response({"error": "Invalid confirmation token"}, 400)
+            with STATE_LOCK:
+                if not self._confirmation_valid(payload):
+                    return self._json_response({"error": "Invalid confirmation token"}, 400)
 
-            # Switch case for confirmation
-            action = STATE["pending_action"]
+                # Snapshot action before releasing lock for execution
+                action = dict(STATE["pending_action"])
             action_id = action["id"]
             result_data = None
 
             if action["type"] == "terminal":
-                result = CommandExecutor.execute(action["command"])
+                exec_kwargs = {"cwd": action["cwd"]} if action.get("cwd") else {}
+                result = CommandExecutor.execute(action["command"], **exec_kwargs)
                 result_data = {
                     "stdout": result.get("stdout", ""),
                     "stderr": result.get("stderr", ""),
                     "success": result.get("success", False),
                     "exit_code": result.get("exit_code", 0)
                 }
-                STATE["action_results"][action_id] = result_data
-                STATE["terminal_history"].append({
-                    "command": action["command"],
-                    "timestamp": int(time.time()),
-                    "status": "success" if result_data["success"] else "error",
-                    "result_preview": (result_data["stdout"] or result_data["stderr"])[:100]
-                })
-                STATE["pending_action"] = None
+                with STATE_LOCK:
+                    STATE["action_results"][action_id] = result_data
+                    STATE["terminal_history"].append({
+                        "command": action["command"],
+                        "timestamp": int(time.time()),
+                        "status": "success" if result_data["success"] else "error",
+                        "result_preview": (result_data["stdout"] or result_data["stderr"])[:100]
+                    })
+                    STATE["pending_action"] = None
                 self._json_response({"success": True, "result": result})
 
             elif action["type"] == "file_write":
                 success = OSFileSystem.write_file(action["path"], action["content"])
                 result_data = {"success": success}
-                STATE["action_results"][action_id] = result_data
-                STATE["pending_action"] = None
+                with STATE_LOCK:
+                    STATE["action_results"][action_id] = result_data
+                    STATE["pending_action"] = None
                 self._json_response({"success": success})
 
             elif action["type"] == "automation":
                 executor = AutomationExecutor()
                 result = executor.execute(action["action"], action["params"])
                 result_data = {"result": result, "success": "Error" not in result}
-                STATE["action_results"][action_id] = result_data
-                STATE["pending_action"] = None
+                with STATE_LOCK:
+                    STATE["action_results"][action_id] = result_data
+                    STATE["pending_action"] = None
                 self._json_response({"success": True, "result": result})
 
         elif self.path == "/approval/deny":
-            if not self._confirmation_valid(payload):
-                return self._json_response({"error": "Invalid confirmation token"}, 400)
-            action = STATE["pending_action"]
-            if action:
-                STATE["action_results"][action["id"]] = {"denied": True, "success": False}
-            STATE["pending_action"] = None
+            with STATE_LOCK:
+                if not self._confirmation_valid(payload):
+                    return self._json_response({"error": "Invalid confirmation token"}, 400)
+                action = STATE["pending_action"]
+                if action:
+                    STATE["action_results"][action["id"]] = {"denied": True, "success": False}
+                STATE["pending_action"] = None
             self._json_response({"success": True})
 
         elif self.path == "/suggestions/dismiss":
@@ -619,7 +641,7 @@ class HotkeyManager:
                         "name": f"Display {i}",
                         "width": mon["width"],
                         "height": mon["height"],
-                        "base64": ImageProcessor.process(img, max_width=320)
+                        "thumbnail": ImageProcessor.process(img, max_width=320)
                     })
                 STATE["monitors"] = monitors_data
 
@@ -741,9 +763,11 @@ class HotkeyManager:
     # ── Query Watcher ──
     def watch_queries(self):
         while True:
-            if STATE["query"]:
+            with STATE_LOCK:
                 q = STATE["query"]
-                STATE["query"] = None
+                if q:
+                    STATE["query"] = None
+            if q:
                 self.call_kimiko(q)
             time.sleep(0.5)
 
@@ -751,7 +775,7 @@ class HotkeyManager:
     def start(self):
         # 1. Singleton via port lock
         try:
-            server = HTTPServer(("127.0.0.1", 8001), ContextServer)
+            server = ThreadingHTTPServer(("127.0.0.1", 8001), ContextServer)
             threading.Thread(target=server.serve_forever, daemon=True).start()
             print("✔ Context Bridge active on 127.0.0.1:8001")
         except OSError:
