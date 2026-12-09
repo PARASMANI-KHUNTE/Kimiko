@@ -28,6 +28,9 @@ async function proxy(
   }
 
   const { path } = await params;
+  if (path.some((segment) => segment === "." || segment === "..")) {
+    return Response.json({ detail: "Invalid path segment" }, { status: 400 });
+  }
   const encodedPath = path.map((segment) => encodeURIComponent(segment)).join("/");
   const query = request.nextUrl.searchParams.toString();
   const target = `${API_ORIGIN}/v1/${encodedPath}${query ? `?${query}` : ""}`;
