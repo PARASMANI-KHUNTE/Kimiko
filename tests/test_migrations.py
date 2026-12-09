@@ -13,7 +13,8 @@ from kimiko.models.database import Base
 
 BASE_REVISION = "5f8a1c2d3e4b"
 USER_FACT_REVISION = "904f1b76fdd3"
-HEAD_REVISION = "b7c9d1e2f3a4"
+INDEX_REVISION = "b7c9d1e2f3a4"
+HEAD_REVISION = "c8d4e5f6a7b8"
 
 
 def _alembic_config() -> Config:
@@ -34,6 +35,7 @@ def test_revision_chain_starts_with_core_tables():
     ordered = list(script.walk_revisions())
     assert [rev.revision for rev in ordered] == [
         HEAD_REVISION,
+        INDEX_REVISION,
         USER_FACT_REVISION,
         BASE_REVISION,
     ]
@@ -46,7 +48,8 @@ def test_revision_chain_starts_with_core_tables():
         assert table in base_source
 
     assert revisions[USER_FACT_REVISION].down_revision == BASE_REVISION
-    assert revisions[HEAD_REVISION].down_revision == USER_FACT_REVISION
+    assert revisions[INDEX_REVISION].down_revision == USER_FACT_REVISION
+    assert revisions[HEAD_REVISION].down_revision == INDEX_REVISION
 
 
 def test_offline_upgrade_builds_complete_schema(capsys, monkeypatch):

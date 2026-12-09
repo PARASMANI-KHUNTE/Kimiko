@@ -5,9 +5,11 @@ Keys stored in PostgreSQL, cached in Redis for performance.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
+from datetime import UTC, datetime
 
 import structlog
 from fastapi import HTTPException, Security, status
@@ -27,9 +29,14 @@ security = HTTPBearer(auto_error=False)
 KEY_CACHE_TTL = 300
 
 
+def lookup_hash_for(token: str) -> str:
+    """Compute a fast, non-reversible SHA-256 index digest for an API key."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
 def _cache_key_for(token: str) -> str:
     """Cache key derived from the full token, never from a readable prefix."""
-    return f"auth:key:{hashlib.sha256(token.encode('utf-8')).hexdigest()}"
+    return f"auth:key:{lookup_hash_for(token)}"
 
 
 async def verify_api_key(
@@ -72,19 +79,42 @@ async def verify_api_key(
         await _cache_key(token, user_info)
         return user_info
 
-    # Database-backed keys are stored as bcrypt hashes. Hashes cannot be
-    # searched by token, so verify each active row.
+    # Database-backed keys: O(1) lookup by SHA-256 index, with bounded fallback
+    # for legacy rows created before key_lookup_hash existed.
+    lookup_hash = lookup_hash_for(token)
     try:
         async with session_scope() as session:
-            result = await session.execute(
-                select(ApiKey).where(ApiKey.is_active.is_(True)).limit(1000)
+            indexed_result = await session.execute(
+                select(ApiKey)
+                .where(
+                    ApiKey.is_active.is_(True),
+                    ApiKey.key_lookup_hash == lookup_hash,
+                )
+                .limit(5)
             )
-            for api_key in result.scalars().all():
+            candidates = list(indexed_result.scalars().all())
+            if not candidates:
+                legacy_result = await session.execute(
+                    select(ApiKey)
+                    .where(
+                        ApiKey.is_active.is_(True),
+                        ApiKey.key_lookup_hash.is_(None),
+                    )
+                    .limit(100)
+                )
+                candidates = list(legacy_result.scalars().all())
+
+            for api_key in candidates:
                 try:
-                    valid = verify_key_hash(token, api_key.key_hash)
+                    valid = await asyncio.to_thread(
+                        verify_key_hash, token, api_key.key_hash
+                    )
                 except (ValueError, TypeError):
                     continue  # Skip malformed stored hashes
                 if valid:
+                    api_key.last_used_at = datetime.now(UTC)
+                    if getattr(api_key, "key_lookup_hash", None) is None:
+                        api_key.key_lookup_hash = lookup_hash
                     user_info = {
                         "user_id": str(api_key.user_id),
                         "role": api_key.role,
