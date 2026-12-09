@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import io
+from collections.abc import AsyncIterator
 
+import structlog
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
 from kimiko.api.middleware.auth import verify_api_key
 from kimiko.api.middleware.rate_limit import rate_limit_middleware
@@ -14,9 +17,14 @@ from kimiko.services.voice_engine import VoiceEngine
 
 router = APIRouter(prefix="/audio", tags=["multimodal"])
 voice_engine = VoiceEngine()
+logger = structlog.get_logger(__name__)
 
 # Read uploads incrementally so a large multipart body is never held twice in RAM.
 READ_CHUNK_SIZE = 64 * 1024
+
+
+class SynthesizeRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=5000)
 
 
 @router.post("/transcribe")
@@ -54,13 +62,19 @@ async def transcribe_audio(
 
 @router.post("/synthesize")
 async def synthesize_speech(
-    text: str,
+    body: SynthesizeRequest,
     _auth: dict = Depends(verify_api_key),
     _rate: None = Depends(rate_limit_middleware),
 ) -> Response:
     """Synthesize text to speech using Piper (WAV stream)."""
+    async def _safe_stream() -> AsyncIterator[bytes]:
+        try:
+            async for chunk in voice_engine.synthesize(body.text):
+                yield chunk
+        except Exception as exc:
+            logger.error("tts_stream_failed", error=str(exc))
+
     try:
-        audio_iterator = voice_engine.synthesize(text)
-        return StreamingResponse(audio_iterator, media_type="audio/wav")
+        return StreamingResponse(_safe_stream(), media_type="audio/wav")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Synthesis failed: {str(e)}")

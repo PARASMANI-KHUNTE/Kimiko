@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import tempfile
 from typing import Any
 
@@ -95,9 +94,22 @@ async def upload_document(
     handle, temp_path = tempfile.mkstemp(prefix="kimiko-upload-", suffix=ext)
     os.close(handle)
 
+    from kimiko.config import get_settings
+
+    max_bytes = get_settings().document_max_upload_bytes
+    chunk_size = 64 * 1024
+    total_bytes = 0
+
     try:
         with open(temp_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
+            while chunk := await file.read(chunk_size):
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                        detail=f"Document too large. Max {max_bytes} bytes.",
+                    )
+                buffer.write(chunk)
 
         # Parse tags
         tag_list = [t.strip() for t in tags.split(",") if t.strip()] if tags else []
@@ -131,6 +143,7 @@ async def upload_document(
             detail=f"Upload failed: {str(e)}"
         )
     finally:
+        await file.close()
         # Cleanup
         if os.path.exists(temp_path):
             os.remove(temp_path)

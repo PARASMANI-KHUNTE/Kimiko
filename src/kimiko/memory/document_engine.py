@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from typing import Any
 
@@ -39,8 +40,8 @@ class DocumentEngine:
 
         logger.info("document_ingestion_start", path=path, user_id=user_id)
 
-        # 1. Extract text
-        text = self._extract_text(path)
+        # 1. Extract text off the event loop (PDF parsing & file I/O are blocking)
+        text = await asyncio.to_thread(self._extract_text, path)
         if not text:
             return {"status": "error", "message": "No text extracted from document."}
 

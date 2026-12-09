@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import gc
 import io
 from collections.abc import AsyncIterator
 from typing import BinaryIO
 
 import structlog
-from faster_whisper import WhisperModel
+
+try:
+    from faster_whisper import WhisperModel
+except ImportError:
+    WhisperModel = None  # type: ignore[assignment,misc]
 
 logger = structlog.get_logger(__name__)
 
@@ -25,9 +31,14 @@ class VoiceEngine:
         self.device = device
         self.compute_type = compute_type
         self._stt_model: WhisperModel | None = None
+        self._stt_lock = asyncio.Lock()
 
     def _get_stt_model(self) -> WhisperModel:
         if self._stt_model is None:
+            if WhisperModel is None:
+                raise RuntimeError(
+                    "faster-whisper is required for speech-to-text; install with `pip install faster-whisper`."
+                )
             logger.info("loading_whisper_model", size=self.stt_model_size)
             self._stt_model = WhisperModel(
                 self.stt_model_size,
@@ -36,25 +47,25 @@ class VoiceEngine:
             )
         return self._stt_model
 
-    async def transcribe(self, audio_data: BinaryIO) -> str:
-        """Transcribe audio data to text."""
+    def _transcribe_sync(self, audio_data: BinaryIO) -> str:
+        """Run synchronous Whisper transcription and release VRAM."""
         model = self._get_stt_model()
-
-        # WhisperModel.transcribe takes a path or buffered reader
         segments, info = model.transcribe(audio_data, beam_size=5)
-
-        text = ""
-        for segment in segments:
-            text += segment.text + " "
-
-        logger.info("transcription_complete", language=info.language, probability=info.language_probability)
-
+        text = " ".join(segment.text for segment in segments)
+        logger.info(
+            "transcription_complete",
+            language=info.language,
+            probability=info.language_probability,
+        )
         # Phase 3.5: Release VRAM
         self._stt_model = None
-        import gc
         gc.collect()
-
         return text.strip()
+
+    async def transcribe(self, audio_data: BinaryIO) -> str:
+        """Transcribe audio data to text off the event loop."""
+        async with self._stt_lock:
+            return await asyncio.to_thread(self._transcribe_sync, audio_data)
 
     async def synthesize(self, text: str) -> AsyncIterator[bytes]:
         """Synthesize text to speech using Piper.

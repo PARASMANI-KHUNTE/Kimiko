@@ -79,6 +79,7 @@ class Settings(BaseSettings):
     rate_limit_agent_steps_per_hour: int = 200
     rate_limit_max_tokens_per_request: int = 16384
     audio_max_upload_bytes: int = 10 * 1024 * 1024
+    document_max_upload_bytes: int = 25 * 1024 * 1024
 
     # ── Token Budgets ──
     max_context_tokens: int = 8192
