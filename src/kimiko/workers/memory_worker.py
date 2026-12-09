@@ -9,12 +9,15 @@ from kimiko.workers.async_runner import run_async
 @celery_app.task(name="kimiko.summarize_conversation", bind=True, max_retries=2)
 def summarize_conversation(self, session_id: str, request_id: str | None = None) -> dict:
     """Summarize a conversation in the background."""
+    import structlog
+
+    structlog.contextvars.bind_contextvars(request_id=request_id)
     try:
-        import structlog
-        structlog.contextvars.bind_contextvars(request_id=request_id)
         return run_async(_async_summarize(session_id, request_id))
     except Exception as exc:
         self.retry(exc=exc, countdown=5)
+    finally:
+        structlog.contextvars.unbind_contextvars("request_id")
 
 
 async def _async_summarize(session_id: str, request_id: str | None = None) -> dict:

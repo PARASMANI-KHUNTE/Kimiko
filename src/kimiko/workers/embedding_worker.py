@@ -16,14 +16,17 @@ def embed_and_index(
     request_id: str | None = None,
 ) -> dict:
     """Generate embedding and index in Qdrant (runs in background)."""
+    import structlog
+
+    structlog.contextvars.bind_contextvars(request_id=request_id)
     try:
-        import structlog
-        structlog.contextvars.bind_contextvars(request_id=request_id)
         return run_async(
             _async_embed_and_index(text, user_id, tags, memory_type, request_id)
         )
     except Exception as exc:
         self.retry(exc=exc, countdown=2**self.request.retries)
+    finally:
+        structlog.contextvars.unbind_contextvars("request_id")
 
 
 async def _async_embed_and_index(

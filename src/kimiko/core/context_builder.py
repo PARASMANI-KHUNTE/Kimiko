@@ -96,24 +96,31 @@ class ContextBuilder:
 
         sections: list[str] = []
 
-        # 2. Retrieved knowledge / facts / memories
-        if retrieval_results:
-            # Keep the precomputed token counts alongside the split.
-            facts: list[str] = []
+        # 2. Retrieved knowledge / facts / memories (bounded by budget["retrieval"])
+        retrieval_budget = budget.get("retrieval", 1000)
+        if retrieval_results and retrieval_budget > 0:
+            facts: list[tuple[str, int]] = []
             memories: list[tuple[str, int]] = []
             for r, (text, tokens) in zip(retrieval_results, retrieval_entries):
                 if r.source == "fact_store":
-                    facts.append(text)
+                    facts.append((text, tokens))
                 else:
                     memories.append((text, tokens))
 
-            if facts:
-                fact_section = "\n".join([f"- {f}" for f in facts])
-                sections.append(f"### [USER FACTS]\n{fact_section}")
+            remaining_retrieval = retrieval_budget
 
-            if memories:
-                knowledge_section = self._build_knowledge_section_from_counts(
-                    memories, budget.get("memories", 500)
+            if facts:
+                fact_section, facts_used = self._build_bulleted_section(
+                    "### [USER FACTS]\n", facts, remaining_retrieval
+                )
+                if fact_section:
+                    sections.append(fact_section)
+                    remaining_retrieval = max(0, remaining_retrieval - facts_used)
+
+            if memories and remaining_retrieval > 0:
+                memory_cap = min(remaining_retrieval, budget.get("memories", 500))
+                knowledge_section, _ = self._build_bulleted_section(
+                    "Relevant knowledge:\n", memories, memory_cap
                 )
                 if knowledge_section:
                     sections.append(knowledge_section)
@@ -135,8 +142,17 @@ class ContextBuilder:
             if history_section:
                 sections.append(history_section)
 
-        # 5. User question (always last)
-        sections.append(f"User: {user_message}")
+        # 5. User question (always last, truncated to remaining window if huge)
+        max_user_tokens = max(
+            100,
+            self.token_manager.get_budget(model).get("context_window", 8192)
+            - budget.get("response", 2000)
+            - budget.get("system", 400)
+            - retrieval_budget
+            - budget.get("history", 1500),
+        )
+        safe_user_message = self.token_manager.truncate_text(user_message, max_user_tokens)
+        sections.append(f"User: {safe_user_message}")
 
         user_prompt = "\n\n".join(sections)
 
@@ -199,25 +215,33 @@ class ContextBuilder:
     def _build_knowledge_section_from_counts(
         self, entries: list[tuple[str, int]], max_tokens: int
     ) -> str:
-        """Build the knowledge section from pre-tokenized ``(text, tokens)``.
+        """Build the knowledge section from pre-tokenized ``(text, tokens)``."""
+        section, _ = self._build_bulleted_section(
+            "Relevant knowledge:\n", entries, max_tokens
+        )
+        return section
 
-        Uses a list + ``join`` instead of repeated ``section += entry`` so the
-        assembly is O(n) rather than O(n²) for large retrieval sets.
+    def _build_bulleted_section(
+        self, header: str, entries: list[tuple[str, int]], max_tokens: int
+    ) -> tuple[str, int]:
+        """Build a bulleted prompt section within ``max_tokens``.
+
+        Returns ``(formatted_section, tokens_used)``. Uses a list + ``join``
+        so assembly is O(n) rather than O(n²).
         """
-        if not entries:
-            return ""
+        if not entries or max_tokens <= 0:
+            return "", 0
 
-        # Hoist the token divisor: this loop runs once per retrieved entry and
-        # a bound-method call per entry is measurable on large result sets. The
-        # arithmetic below mirrors ``TokenManager.count_tokens`` exactly.
         chars_per_token = self.token_manager.CHARS_PER_TOKEN
-        header = "Relevant knowledge:\n"
-        remaining = max_tokens - (len(header) // chars_per_token + 1)
+        header_tokens = len(header) // chars_per_token + 1
+        remaining = max_tokens - header_tokens
+        if remaining <= 0:
+            return "", 0
+
         parts: list[str] = [header]
+        used = header_tokens
 
         for text, entry_tokens in entries:
-            # ``entry_tokens`` is a lower bound; count the formatted entry only
-            # when the cheap bound says it might not fit.
             if remaining - entry_tokens < 0:
                 break
             entry = f"- {text}\n"
@@ -226,8 +250,11 @@ class ContextBuilder:
                 break
             parts.append(entry)
             remaining -= cost
+            used += cost
 
-        return "".join(parts).strip()
+        if len(parts) == 1:
+            return "", 0
+        return "".join(parts).strip(), used
 
     def _build_history_section(self, messages: list[Message]) -> str:
         """Format conversation history into a prompt section."""

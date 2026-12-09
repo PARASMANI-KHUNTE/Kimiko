@@ -208,7 +208,15 @@ class MemoryManager:
     ) -> None:
         """Queue summarization and fact extraction as background tasks."""
         try:
+            from kimiko.db.redis import get_redis
             from kimiko.workers import celery_app
+
+            redis = get_redis()
+            lock_key = f"session:{session_id}:summarization_lock"
+            acquired = await redis.set(lock_key, "1", ex=120, nx=True)
+            if not acquired:
+                logger.debug("auto_summarization_debounced", session_id=session_id)
+                return
 
             # 1. Summarization Task
             celery_app.send_task(

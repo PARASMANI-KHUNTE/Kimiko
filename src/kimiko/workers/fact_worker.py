@@ -14,12 +14,15 @@ def extract_user_facts(
     request_id: str | None = None
 ) -> dict:
     """Extract facts from recent conversation history in the background."""
+    import structlog
+
+    structlog.contextvars.bind_contextvars(request_id=request_id)
     try:
-        import structlog
-        structlog.contextvars.bind_contextvars(request_id=request_id)
         return run_async(_async_extract_facts(user_id, session_id, request_id))
     except Exception as exc:
         self.retry(exc=exc, countdown=10)
+    finally:
+        structlog.contextvars.unbind_contextvars("request_id")
 
 
 async def _async_extract_facts(
@@ -28,6 +31,7 @@ async def _async_extract_facts(
     request_id: str | None = None
 ) -> dict:
     """Async fact extraction logic."""
+    from kimiko.db.bootstrap import resolve_user_id
     from kimiko.db.redis import init_redis
     from kimiko.db.session import init_db, session_scope
     from kimiko.memory.fact_extraction import FactExtractionService
@@ -54,7 +58,8 @@ async def _async_extract_facts(
         return {"status": "skipped", "reason": "no_facts_extracted"}
 
     # 3. Store in DB (transactional scope commits on exit).
+    resolved_user_id = resolve_user_id(user_id)
     async with session_scope() as session:
         store = FactStore(session)
-        count = await store.store_facts(user_id, facts)
+        count = await store.store_facts(resolved_user_id, facts)
     return {"status": "success", "facts_extracted": len(facts), "facts_stored": count}
