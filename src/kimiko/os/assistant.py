@@ -75,6 +75,26 @@ ALLOWED_BRIDGE_ORIGINS = {"file://", "null"} | {
     for origin in os.environ.get("KIMIKO_OS_ALLOWED_ORIGINS", "").split(",")
     if origin.strip()
 }
+ALLOWED_BRIDGE_ROOTS = [
+    os.path.realpath(p.strip())
+    for p in os.environ.get("KIMIKO_OS_ALLOWED_PATHS", "").split(",")
+    if p.strip()
+] or [os.path.realpath(os.path.expanduser("~")), os.path.realpath(os.getcwd())]
+
+
+def _is_bridge_path_safe(path: str) -> bool:
+    """Verify ``path`` resolves inside one of ``ALLOWED_BRIDGE_ROOTS``."""
+    if not isinstance(path, str) or not path.strip():
+        return False
+    real_path = os.path.normcase(os.path.realpath(path))
+    for root in ALLOWED_BRIDGE_ROOTS:
+        norm_root = os.path.normcase(root)
+        try:
+            if os.path.commonpath([real_path, norm_root]) == norm_root:
+                return True
+        except ValueError:
+            continue
+    return False
 
 
 def _get_pending_suggestion():
@@ -376,9 +396,10 @@ class ContextServer(BaseHTTPRequestHandler):
             self._json_response({"history": STATE["terminal_history"]})
 
         elif path == "/files/list":
-            # Simple list for the UI
             query = parse_qs(parsed.query)
-            root = query.get("path", [os.path.expanduser("~")])[0]
+            root = query.get("path", [os.path.expanduser("~")])[0] or os.path.expanduser("~")
+            if not _is_bridge_path_safe(root):
+                return self._json_response({"error": "Access denied: path outside allowed roots"}, 403)
             try:
                 items = []
                 for entry in os.scandir(root):
@@ -396,6 +417,8 @@ class ContextServer(BaseHTTPRequestHandler):
         elif path == "/files/read":
             query = parse_qs(parsed.query)
             f_path = query.get("path", [""])[0]
+            if not _is_bridge_path_safe(f_path):
+                return self._json_response({"error": "Access denied: path outside allowed roots"}, 403)
             try:
                 if not os.path.exists(f_path):
                     return self._json_response({"error": "File not found"}, 404)
@@ -476,6 +499,10 @@ class ContextServer(BaseHTTPRequestHandler):
         elif self.path == "/files/write":
             f_path = payload.get("path")
             content = payload.get("content")
+            if not isinstance(f_path, str) or not f_path.strip() or not isinstance(content, str):
+                return self._json_response({"error": "Invalid path or content"}, 400)
+            if not _is_bridge_path_safe(f_path):
+                return self._json_response({"error": "Access denied: path outside allowed roots"}, 403)
             action_id = self._queue_action("file_write", path=f_path, content=content)
             self._json_response({"action_id": action_id, "status": "pending"})
 

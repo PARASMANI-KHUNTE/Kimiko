@@ -104,8 +104,17 @@ class FileSystemTool(BaseTool):
         return FileReadInput
 
     def _is_safe(self, path: str) -> bool:
-        real_path = os.path.realpath(path)
-        return any(real_path.startswith(allowed) for allowed in self.allowed_paths)
+        if not self.allowed_paths:
+            return False
+        real_path = os.path.normcase(os.path.realpath(path))
+        for allowed in self.allowed_paths:
+            norm_allowed = os.path.normcase(allowed)
+            try:
+                if os.path.commonpath([real_path, norm_allowed]) == norm_allowed:
+                    return True
+            except ValueError:
+                continue
+        return False
 
     async def run(self, path: str) -> str:
         if not self._is_safe(path):

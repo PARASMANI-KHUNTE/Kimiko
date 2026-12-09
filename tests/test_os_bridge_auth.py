@@ -193,3 +193,68 @@ def test_deny_requires_server_secret(bridge):
     good.do_POST()
     assert good.status == 200
     assert bridge.STATE["pending_action"] is None
+
+
+def test_command_executor_blocks_shell_injection_and_dangerous_flags():
+    from kimiko.os.command_executor import CommandExecutor
+
+    for unsafe in (
+        "ls && whoami",
+        "echo hi; rm -rf /",
+        "git status | cat",
+        "echo $(whoami)",
+        "python -c 'import os'",
+        "git -c core.sshCommand=evil status",
+        "echo 'unclosed",
+    ):
+        safe, reason = CommandExecutor.is_safe(unsafe)
+        assert safe is False, f"Expected {unsafe!r} to be blocked"
+        assert reason
+
+    safe, _ = CommandExecutor.is_safe("git status")
+    assert safe is True
+
+
+def test_bridge_files_endpoints_enforce_allowed_roots(bridge, monkeypatch, tmp_path):
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    inside = allowed / "ok.txt"
+    inside.write_text("hello", encoding="utf-8")
+
+    monkeypatch.setattr(bridge, "ALLOWED_BRIDGE_ROOTS", [str(allowed.resolve())])
+
+    read_outside = make_handler(bridge, f"/files/read?path={outside}")
+    read_outside.do_GET()
+    assert read_outside.status == 403
+
+    read_inside = make_handler(bridge, f"/files/read?path={inside}")
+    read_inside.do_GET()
+    assert read_inside.status == 200
+    assert response(read_inside)["content"] == "hello"
+
+    bad_write = make_handler(bridge, "/files/write", body={"path": "", "content": "x"})
+    bad_write.do_POST()
+    assert bad_write.status == 400
+
+    outside_write = make_handler(
+        bridge, "/files/write", body={"path": str(outside), "content": "x"}
+    )
+    outside_write.do_POST()
+    assert outside_write.status == 403
+
+
+def test_filesystem_tool_blocks_sibling_prefix_escape(tmp_path):
+    from kimiko.tools.core import FileSystemTool
+
+    allowed = tmp_path / "data"
+    allowed.mkdir()
+    sibling = tmp_path / "data_secret"
+    sibling.mkdir()
+    (sibling / "key.txt").write_text("secret", encoding="utf-8")
+    (allowed / "ok.txt").write_text("ok", encoding="utf-8")
+
+    tool = FileSystemTool([str(allowed)])
+    assert tool._is_safe(str(allowed / "ok.txt")) is True
+    assert tool._is_safe(str(sibling / "key.txt")) is False
