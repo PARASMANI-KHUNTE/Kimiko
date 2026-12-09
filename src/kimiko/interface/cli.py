@@ -29,7 +29,8 @@ app = typer.Typer(
     add_completion=False,
 )
 
-API_URL = f"http://{settings.api_host}:{settings.api_port}/v1"
+_connect_host = "127.0.0.1" if settings.api_host == "0.0.0.0" else settings.api_host
+API_URL = f"http://{_connect_host}:{settings.api_port}/v1"
 
 
 def _get_headers() -> dict:
@@ -63,6 +64,12 @@ def status():
             title="System Status",
             border_style="red",
         ))
+    except httpx.HTTPError as exc:
+        console.print(Panel(
+            f"[bold red]❌ HTTP error: {exc}[/bold red]",
+            title="System Status",
+            border_style="red",
+        ))
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -86,7 +93,7 @@ def ask(
 
             if resp.status_code == 200:
                 data = resp.json()
-                answer = data.get("response", {}).get("content", "No response.")
+                answer = data.get("message", {}).get("content", "No response.")
                 console.print(Panel(
                     Markdown(answer),
                     title="🏯 Kimiko",
@@ -97,6 +104,8 @@ def ask(
                 console.print(f"[red]Error {resp.status_code}: {resp.text}[/red]")
     except httpx.ConnectError:
         console.print("[red]❌ Cannot connect to Kimiko. Is the API running?[/red]")
+    except httpx.HTTPError as exc:
+        console.print(f"[red]❌ Request failed: {exc}[/red]")
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -140,7 +149,7 @@ def chat(
 
                 if resp.status_code == 200:
                     data = resp.json()
-                    answer = data.get("response", {}).get("content", "...")
+                    answer = data.get("message", {}).get("content", "...")
                     console.print()
                     console.print(Panel(
                         Markdown(answer),
@@ -154,6 +163,8 @@ def chat(
         except httpx.ConnectError:
             console.print("[red]❌ Connection lost.[/red]")
             break
+        except httpx.HTTPError as exc:
+            console.print(f"[red]❌ Request failed: {exc}[/red]")
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -205,6 +216,8 @@ def memory(
 
     except httpx.ConnectError:
         console.print("[red]❌ Cannot connect to Kimiko.[/red]")
+    except httpx.HTTPError as exc:
+        console.print(f"[red]❌ Request failed: {exc}[/red]")
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -251,6 +264,8 @@ def plugins():
 
     except httpx.ConnectError:
         console.print("[red]❌ Cannot connect to Kimiko.[/red]")
+    except httpx.HTTPError as exc:
+        console.print(f"[red]❌ Request failed: {exc}[/red]")
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
