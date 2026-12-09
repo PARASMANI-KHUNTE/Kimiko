@@ -102,6 +102,15 @@ async def test_process_stream_validates_citations_and_records_metrics(monkeypatc
     assert StreamEventType.TOKEN.value == "token"
 
 
+@pytest.mark.asyncio()
+async def test_validate_citations_preserves_user_facts_for_fact_store():
+    orchestrator = RequestOrchestrator.__new__(RequestOrchestrator)
+    results = [SimpleNamespace(source="fact_store", metadata={})]
+    text = "You live in Tokyo [Source: User Facts]."
+    validated = await orchestrator._validate_citations(text, results)
+    assert "[Source: User Facts]" in validated
+
+
 @pytest.fixture()
 def stream_setup(monkeypatch: pytest.MonkeyPatch) -> StreamSetup:
     orchestrator = RequestOrchestrator.__new__(RequestOrchestrator)

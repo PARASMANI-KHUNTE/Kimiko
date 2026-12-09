@@ -117,8 +117,12 @@ class RequestOrchestrator:
     async def _validate_citations(self, response: str, results: list[Any]) -> str:
         """Heuristic to ensure citations match retrieved sources."""
         valid_sources = {r.source.lower() for r in results}
+        for r in results:
+            meta_source = (getattr(r, "metadata", None) or {}).get("source")
+            if isinstance(meta_source, str) and meta_source.strip():
+                valid_sources.add(meta_source.lower().strip())
         # Add common aliases
-        if "user_facts" in valid_sources:
+        if "fact_store" in valid_sources or "user_facts" in valid_sources:
             valid_sources.add("user facts")
         if "short_term" in valid_sources:
             valid_sources.add("memory")
@@ -257,7 +261,7 @@ class RequestOrchestrator:
 
         intent_result = self.intent_classifier.classify(user_message)
         is_complex = len(user_message) > 60 or "?" in user_message
-        dynamic_threshold = 0.75 if is_complex else 0.60
+        dynamic_threshold = 0.40 if is_complex else 0.35
 
         # Fetch the summary once and share it with retrieval (saves a Redis GET).
         # Then run retrieval, history, and model routing concurrently: the slow
@@ -493,7 +497,7 @@ class RequestOrchestrator:
             intent_result = self.intent_classifier.classify(user_message)
 
             is_complex = len(user_message) > 60 or "?" in user_message
-            dynamic_threshold = 0.75 if is_complex else 0.60
+            dynamic_threshold = 0.40 if is_complex else 0.35
 
             # Same concurrent fetch as the non-streaming path: retrieval,
             # history, and routing all proceed in parallel.
