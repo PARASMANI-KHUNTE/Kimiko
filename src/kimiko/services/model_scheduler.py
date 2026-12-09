@@ -1,5 +1,7 @@
 """Model Scheduler — Manages VRAM allocation for robust multimodal interactions."""
 
+from __future__ import annotations
+
 import httpx
 import structlog
 
@@ -17,66 +19,62 @@ class ModelScheduler:
 
     def __init__(self) -> None:
         self.settings = get_settings()
-        self.base_url = self.settings.ollama_base_url
-        if not self.base_url.endswith("/api/generate"):
-            self.api_url = f"{self.base_url}/api/generate"
-        else:
-            self.api_url = self.base_url
+        raw_base = self.settings.ollama_base_url.rstrip("/")
+        if raw_base.endswith("/api/generate"):
+            raw_base = raw_base[: -len("/api/generate")]
+        self.base_url = raw_base
+        self.api_url = f"{self.base_url}/api/generate"
 
         # Configured lifecycles. Perception models unload quickly to free VRAM.
         self.schedules = {
             "chat": "5m",       # Chat stays hot for fluid conversation.
             "vision": "30s",    # Unload immediately after processing image.
-            "whisper": "30s"    # Unload immediately after transcribing audio.
+            "whisper": "30s",   # Unload immediately after transcribing audio.
         }
 
     async def _configure_keep_alive(self, model_name: str, keep_alive: str) -> None:
-        """Validates and configures model with proper warm-up before setting keep_alive."""
-
-        # Step 1: Verify model exists in Ollama before attempting to use it
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        """Validate model existence and apply keep_alive without generating tokens."""
+        async with httpx.AsyncClient(base_url=self.base_url, timeout=10.0) as client:
             try:
-                resp = await client.post("/api/tags", params={"name": model_name})
+                resp = await client.get("/api/tags", timeout=5.0)
                 if resp.status_code == 200:
-                    data = resp.json()
-                    models = data.get("models", [])
+                    models = resp.json().get("models", [])
                     model_exists = any(m.get("name") == model_name for m in models)
                 else:
                     model_exists = False
-            except Exception as e:
+            except Exception as exc:
                 logger.error(
                     "failed_to_check_model_existence",
                     model=model_name,
-                    error=str(e)
+                    error=str(exc),
                 )
                 return
 
-        if not model_exists:
-            logger.warning(
-                "model_not_found_in_ollama",
-                model=model_name,
-                message=f"Model '{model_name}' not found. Run: ollama pull {model_name}"
-            )
-            # Raise a specific exception instead of silently failing
-            raise RuntimeError(
-                f"Model '{model_name}' is not available in Ollama. "
-                f"Please run `ollama pull {model_name}` first."
-            )
+            if not model_exists:
+                logger.warning(
+                    "model_not_found_in_ollama",
+                    model=model_name,
+                    message=f"Model '{model_name}' not found. Run: ollama pull {model_name}",
+                )
+                from kimiko.services.llm import ModelNotAvailableError
 
-        # Step 2: Schedule keep_alive with a minimal prompt to ensure warm state
-        payload = {
-            "model": model_name,
-            "prompt": "test",  # Minimal prompt triggers warm state properly
-            "keep_alive": keep_alive
-        }
+                raise ModelNotAvailableError(
+                    f"Model '{model_name}' is not available in Ollama. "
+                    f"Please run `ollama pull {model_name}` first."
+                )
 
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                res = await client.post(self.api_url, json=payload)
+            payload = {
+                "model": model_name,
+                "prompt": "",
+                "stream": False,
+                "keep_alive": keep_alive,
+            }
+            try:
+                res = await client.post("/api/generate", json=payload)
                 res.raise_for_status()
                 logger.debug("model_keep_alive_set", model=model_name, keep_alive=keep_alive)
-        except Exception as e:
-            logger.warning("failed_to_set_keep_alive", model=model_name, error=str(e))
+            except Exception as exc:
+                logger.warning("failed_to_set_keep_alive", model=model_name, error=str(exc))
 
     async def schedule_chat(self, model_name: str) -> None:
         """Prioritize the main LLM to keep reasoning quick."""
