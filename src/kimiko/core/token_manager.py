@@ -1,12 +1,20 @@
 """Token manager — model-specific budgeting and truncation (Fixes #2, review #2).
 
 Handles token counting, budget allocation, and context truncation
-to prevent exceeding model context limits.
+to prevent exceeding model context limits. Uses tiktoken for
+model-specific token counting when available, with a character-based
+fallback for Phase 1.
 """
 
 from __future__ import annotations
 
 import structlog
+
+try:
+    import tiktoken
+    HAS_TIKTOKEN = True
+except ImportError:
+    HAS_TIKTOKEN = False
 
 from kimiko.models.schemas import Message
 
@@ -93,18 +101,61 @@ class TokenManager:
     Model-specific tokenizers can be added in tokenizers/ later (review Fix #2).
     """
 
-    CHARS_PER_TOKEN = 4  # Conservative estimate
+    CHARS_PER_TOKEN = 4  # Conservative estimate (fallback)
     IMAGE_TOKEN_ESTIMATE = 1000  # Vision models typically use ~1k tokens per image
+
+    # Model -> encoding name mapping for tiktoken
+    MODEL_ENCODINGS: dict[str, str] = {
+        "gpt-4": "cl100k_base",
+        "gpt-4o": "cl100k_base",
+        "gpt-3.5": "r50k_base",
+        "gpt-3.5-turbo": "r50k_base",
+        "gpt-3.5-turbo-16k": "r50k_base",
+        "gpt-4 turbo": "cl100k_base",
+        "qwen": "p50k_base",  # Approximation for Qwen models
+        "default": "p50k_base",
+    }
 
     def __init__(self) -> None:
         self._budgets = MODEL_BUDGETS
+        self._encodings: dict[str, tiktoken.Encoding] = {}
 
-    def count_tokens(self, text: str) -> int:
-        """Estimate token count. Uses char-based approximation for Phase 1.
+    def count_tokens(self, text: str, model: str = "default") -> int:
+        """Estimate token count using tiktoken if available, otherwise char-based fallback.
 
-        TODO: Replace with model-specific tokenizers (tiktoken wrappers).
+        Args:
+            text: The text to count tokens for.
+            model: The model name to use for tokenizer selection.
         """
+        if HAS_TIKTOKEN:
+            encoding_name = self._get_encoding_name(model)
+            try:
+                encoding = self._get_encoding(encoding_name)
+                return len(encoding.encode(text))
+            except Exception:
+                pass  # Fall through to char-based fallback
+
+        # Fallback: character-based approximation (1 token ≈ 4 chars)
         return len(text) // self.CHARS_PER_TOKEN + 1
+
+    def _get_encoding_name(self, model: str) -> str:
+        """Get the tiktoken encoding name for a given model name."""
+        base = model.split(":", 1)[0].lower()
+        # Exact match
+        for model_key, encoding in self.MODEL_ENCODINGS.items():
+            if base == model_key.lower():
+                return encoding
+        # Prefix match
+        for model_key, encoding in self.MODEL_ENCODINGS.items():
+            if base.startswith(model_key.lower()):
+                return encoding
+        return self.MODEL_ENCODINGS["default"]
+
+    def _get_encoding(self, encoding_name: str) -> tiktoken.Encoding:
+        """Get or cache a tiktoken encoding by name."""
+        if encoding_name not in self._encodings:
+            self._encodings[encoding_name] = tiktoken.get_encoding(encoding_name)
+        return self._encodings[encoding_name]
 
     def count_messages_tokens(self, messages: list[Message]) -> int:
         """Count total tokens across a list of messages including images."""

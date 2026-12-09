@@ -42,6 +42,8 @@ dependencies = [
 
     # Background tasks
     "celery[redis]>=5.4.0",
+    # Token counting
+    "tiktoken>=0.5.0",
 
     # Observability
     "prometheus-client>=0.21.0",
