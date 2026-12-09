@@ -10,6 +10,7 @@ from starlette.responses import Response
 
 from kimiko import __version__
 from kimiko.api.v1 import agent, audio, chat, documents, memory, models, plugins
+from kimiko.memory.short_term import ShortTermMemory
 from kimiko.models.schemas import HealthResponse
 
 # ── Dashboard path ──
@@ -84,6 +85,7 @@ async def health_check() -> HealthResponse:
 @root_router.get("/metrics", tags=["system"])
 async def metrics() -> Response:
     """Prometheus metrics endpoint."""
+    await ShortTermMemory().refresh_active_session_count()
     return Response(
         content=generate_latest(),
         media_type=CONTENT_TYPE_LATEST,

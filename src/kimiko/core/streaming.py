@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from json.encoder import encode_basestring
 
 import structlog
@@ -43,7 +43,7 @@ class StreamingEngine:
         model: str,
         *,
         check_disconnected: asyncio.Event | None = None,
-    ) -> AsyncIterator[dict[str, str]]:
+    ) -> AsyncGenerator[dict[str, str], None]:
         """Convert an LLM token stream into SSE event mappings.
 
         Yields mappings like ``{"data": '{"event":"token","data":"..."}'}``;

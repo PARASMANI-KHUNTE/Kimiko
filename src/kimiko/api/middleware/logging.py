@@ -20,7 +20,8 @@ class LoggingMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         request_id = str(uuid.uuid4())[:8]
-        start_time = time.time()
+        start_time = time.perf_counter()
+        status_code = 500
 
         # Bind request context to structlog
         structlog.contextvars.bind_contextvars(
@@ -37,20 +38,8 @@ class LoggingMiddleware(BaseHTTPMiddleware):
 
         try:
             response = await call_next(request)
-            duration = time.time() - start_time
-
-            # Prometheus metrics
-            HTTP_REQUEST_DURATION.labels(
-                method=request.method,
-                endpoint=request.url.path,
-                status_code=response.status_code,
-            ).observe(duration)
-
-            HTTP_REQUESTS_TOTAL.labels(
-                method=request.method,
-                endpoint=request.url.path,
-                status_code=response.status_code,
-            ).inc()
+            status_code = response.status_code
+            duration = time.perf_counter() - start_time
 
             logger.info(
                 "request_complete",
@@ -63,7 +52,7 @@ class LoggingMiddleware(BaseHTTPMiddleware):
             return response
 
         except Exception as e:
-            duration = time.time() - start_time
+            duration = time.perf_counter() - start_time
             logger.error(
                 "request_failed",
                 error=str(e),
@@ -72,4 +61,16 @@ class LoggingMiddleware(BaseHTTPMiddleware):
             raise
 
         finally:
+            route = request.scope.get("route")
+            endpoint = getattr(route, "path", None) or "unmatched"
+            HTTP_REQUEST_DURATION.labels(
+                method=request.method,
+                endpoint=endpoint,
+                status_code=status_code,
+            ).observe(time.perf_counter() - start_time)
+            HTTP_REQUESTS_TOTAL.labels(
+                method=request.method,
+                endpoint=endpoint,
+                status_code=status_code,
+            ).inc()
             structlog.contextvars.unbind_contextvars("request_id", "method", "path")
