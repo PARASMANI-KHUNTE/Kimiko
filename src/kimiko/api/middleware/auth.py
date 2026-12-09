@@ -154,3 +154,45 @@ def hash_api_key(key: str) -> str:
 def verify_key_hash(key: str, key_hash: str) -> bool:
     """Verify a key against its hash."""
     return bcrypt.verify(key, key_hash)
+
+
+async def require_admin(
+    auth: dict = Security(verify_api_key),
+) -> dict:
+    """FastAPI dependency: require an admin API key."""
+    if auth.get("role") != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin privileges required",
+        )
+    return auth
+
+
+def authorize_user_id(auth: dict, requested_user_id: str | None = None) -> str:
+    """Resolve and authorize the effective ``user_id`` for a request.
+
+    Admins (and dev-mode / test overrides without a restricted ``user`` role)
+    may target any ``requested_user_id``. Standard ``user`` keys are restricted
+    to their own ``auth["user_id"]`` and receive ``403 Forbidden`` if they
+    attempt to access another tenant's data.
+    """
+    from kimiko.db.bootstrap import DEFAULT_USER_ID, DEFAULT_USERNAME, resolve_user_id
+
+    role = auth.get("role")
+    auth_user_id = auth.get("user_id")
+
+    if role == "user" and auth_user_id:
+        resolved_auth = resolve_user_id(str(auth_user_id))
+        if requested_user_id:
+            if requested_user_id == DEFAULT_USERNAME:
+                requested_resolved = str(DEFAULT_USER_ID)
+            else:
+                requested_resolved = resolve_user_id(requested_user_id)
+            if requested_resolved != resolved_auth:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Cannot access another user's resources",
+                )
+        return resolved_auth
+
+    return resolve_user_id(requested_user_id or auth_user_id)

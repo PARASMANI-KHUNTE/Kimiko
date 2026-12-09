@@ -86,7 +86,7 @@ def test_plugins_endpoints_toggle_and_reload(tmp_path):
     app = FastAPI()
     app.include_router(plugin_routes.router)
     app.include_router(agent_routes.router)
-    app.dependency_overrides[verify_api_key] = lambda: {"user_id": "default"}
+    app.dependency_overrides[verify_api_key] = lambda: {"user_id": "default", "role": "admin"}
     app.dependency_overrides[get_orchestrator] = lambda: SimpleNamespace(
         plugin_manager=manager,
         agent_engine=SimpleNamespace(executor=executor),

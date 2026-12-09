@@ -12,9 +12,8 @@ import structlog
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 
 from kimiko.api.deps import get_orchestrator
-from kimiko.api.middleware.auth import verify_api_key
+from kimiko.api.middleware.auth import authorize_user_id, verify_api_key
 from kimiko.core.orchestrator import RequestOrchestrator
-from kimiko.db.bootstrap import resolve_user_id
 from kimiko.models.schemas import DocumentIngestResponse
 
 router = APIRouter(prefix="/documents", tags=["documents"])
@@ -33,10 +32,10 @@ def _safe_display_name(filename: str | None) -> str:
 async def list_documents(
     user_id: str = "default",
     orchestrator: RequestOrchestrator = Depends(get_orchestrator),
-    _auth: dict = Depends(verify_api_key),
+    auth: dict = Depends(verify_api_key),
 ) -> dict[str, Any]:
     """List ingested documents and chunk counts for a user."""
-    resolved = resolve_user_id(user_id)
+    resolved = authorize_user_id(auth, user_id)
     try:
         docs = await orchestrator.document_engine.list_documents(resolved)
         return {"documents": docs}
@@ -50,10 +49,10 @@ async def delete_document(
     document_name: str,
     user_id: str = "default",
     orchestrator: RequestOrchestrator = Depends(get_orchestrator),
-    _auth: dict = Depends(verify_api_key),
+    auth: dict = Depends(verify_api_key),
 ) -> dict[str, Any]:
     """Delete all indexed chunks for a document."""
-    resolved = resolve_user_id(user_id)
+    resolved = authorize_user_id(auth, user_id)
     deleted = await orchestrator.document_engine.delete_document(resolved, document_name)
     if deleted == 0:
         raise HTTPException(
@@ -73,13 +72,14 @@ async def upload_document(
     file: UploadFile = File(...),
     tags: str | None = Form(None),  # Comma-separated tags
     orchestrator: RequestOrchestrator = Depends(get_orchestrator),
-    _auth: dict = Depends(verify_api_key),
+    auth: dict = Depends(verify_api_key),
 ) -> DocumentIngestResponse:
     """Upload and ingest a document (PDF, Markdown, Text).
 
     The document will be chunked and indexed in semantic memory.
     """
-    logger.info("document_upload_received", filename=file.filename, user_id=user_id)
+    effective_user_id = authorize_user_id(auth, user_id)
+    logger.info("document_upload_received", filename=file.filename, user_id=effective_user_id)
 
     # Check extension
     ext = os.path.splitext(_safe_display_name(file.filename))[1].lower()
@@ -105,7 +105,7 @@ async def upload_document(
         # Ingest
         result = await orchestrator.document_engine.ingest(
             path=temp_path,
-            user_id=resolve_user_id(user_id),
+            user_id=effective_user_id,
             tags=tag_list,
             document_name=document_name,
         )

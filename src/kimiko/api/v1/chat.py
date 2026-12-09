@@ -6,12 +6,12 @@ import asyncio
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
 from kimiko.api.deps import get_db_session, get_orchestrator
-from kimiko.api.middleware.auth import verify_api_key
+from kimiko.api.middleware.auth import authorize_user_id, verify_api_key
 from kimiko.api.middleware.rate_limit import RateLimitManager, rate_limit_middleware
 from kimiko.core.orchestrator import RequestOrchestrator
 from kimiko.memory.short_term import ShortTermMemory
@@ -23,10 +23,17 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 @router.get("/history/{session_id}")
 async def get_chat_history(
     session_id: str,
-    _auth: dict = Depends(verify_api_key),
+    auth: dict = Depends(verify_api_key),
 ) -> dict[str, Any]:
     """Return the conversation history for a given session (from Redis short-term memory)."""
     stm = ShortTermMemory()
+    if auth.get("role") == "user":
+        owner = await stm.get_session_owner(session_id)
+        if owner and owner != authorize_user_id(auth):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cannot access another user's session history",
+            )
     messages = await stm.get_messages(session_id)
     return {
         "session_id": session_id,
@@ -47,10 +54,11 @@ async def chat(
     request: ChatRequest,
     orchestrator: RequestOrchestrator = Depends(get_orchestrator),
     db: AsyncSession = Depends(get_db_session),
-    _auth: dict = Depends(verify_api_key),
+    auth: dict = Depends(verify_api_key),
     _rate: None = Depends(rate_limit_middleware),
 ) -> ChatResponse:
     """Process a chat request. Returns complete response."""
+    request.user_id = authorize_user_id(auth, request.user_id)
     # If stream flag is set, redirect to streaming
     if request.stream:
         # Return a hint to use the stream endpoint
@@ -69,13 +77,14 @@ async def chat_stream(
     http_request: Request,
     orchestrator: RequestOrchestrator = Depends(get_orchestrator),
     db: AsyncSession = Depends(get_db_session),
-    _auth: dict = Depends(verify_api_key),
+    auth: dict = Depends(verify_api_key),
     _rate: None = Depends(rate_limit_middleware),
 ) -> EventSourceResponse:
     """Stream a chat response via Server-Sent Events.
 
     Supports backpressure: stops generation if client disconnects.
     """
+    request.user_id = authorize_user_id(auth, request.user_id)
     if request.max_tokens is not None:
         RateLimitManager.check_token_limit(request.max_tokens)
 

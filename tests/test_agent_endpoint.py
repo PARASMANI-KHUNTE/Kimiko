@@ -72,7 +72,7 @@ def client(monkeypatch):
     app = FastAPI()
     app.include_router(agent_routes.router)
     app.dependency_overrides[get_orchestrator] = lambda: orchestrator
-    app.dependency_overrides[verify_api_key] = lambda: {"user_id": "auth-user"}
+    app.dependency_overrides[verify_api_key] = lambda: {"user_id": "auth-user", "role": "admin"}
     app.dependency_overrides[rate_limit_middleware] = lambda: None
 
     with TestClient(app) as test_client:

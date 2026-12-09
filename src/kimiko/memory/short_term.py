@@ -33,7 +33,12 @@ class ShortTermMemory:
     def _summary_key(self, session_id: str) -> str:
         return f"session:{session_id}:summary"
 
-    async def add_message(self, session_id: str, message: Message) -> int:
+    def _owner_key(self, session_id: str) -> str:
+        return f"session:{session_id}:owner"
+
+    async def add_message(
+        self, session_id: str, message: Message, user_id: str | None = None
+    ) -> int:
         """Append a message to the session conversation.
 
         Returns the new list length so callers can decide whether to summarize
@@ -55,11 +60,21 @@ class ShortTermMemory:
         pipe = redis.pipeline(transaction=False)
         pipe.rpush(key, json.dumps(raw))
         pipe.expire(key, settings.session_ttl_seconds)
+        if user_id:
+            pipe.set(self._owner_key(session_id), user_id, ex=settings.session_ttl_seconds)
         results = await pipe.execute()
         length = int(results[0])
 
         logger.debug("short_term_message_added", session_id=session_id, role=message.role)
         return length
+
+    async def get_session_owner(self, session_id: str) -> str | None:
+        """Return the user_id owning ``session_id``, if recorded."""
+        redis = get_redis()
+        owner = await redis.get(self._owner_key(session_id))
+        if isinstance(owner, bytes):
+            return owner.decode("utf-8")
+        return owner
 
     async def get_messages(self, session_id: str) -> list[Message]:
         """Retrieve all messages for a session."""

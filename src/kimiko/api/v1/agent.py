@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
 from kimiko.api.deps import get_orchestrator
-from kimiko.api.middleware.auth import verify_api_key
+from kimiko.api.middleware.auth import require_admin, verify_api_key
 from kimiko.api.middleware.rate_limit import (
     RateLimitManager,
     rate_limit_middleware,
@@ -206,7 +206,7 @@ async def stream_agent_task(
 
 @router.get("/approvals/pending")
 async def get_pending_approval(
-    _auth: dict = Depends(verify_api_key),
+    _auth: dict = Depends(require_admin),
     _rate: None = Depends(rate_limit_middleware),
 ) -> dict[str, Any]:
     """Return the current pending OS bridge action (with secret token stripped)."""
@@ -270,7 +270,7 @@ async def _forward_approval_decision(action_id: str, endpoint: str) -> dict[str,
 @router.post("/approvals/confirm")
 async def confirm_pending_approval(
     body: ApprovalDecisionRequest,
-    _auth: dict = Depends(verify_api_key),
+    _auth: dict = Depends(require_admin),
     _rate: None = Depends(rate_limit_middleware),
 ) -> dict[str, Any]:
     """Approve a pending OS bridge action by action_id."""
@@ -280,7 +280,7 @@ async def confirm_pending_approval(
 @router.post("/approvals/deny")
 async def deny_pending_approval(
     body: ApprovalDecisionRequest,
-    _auth: dict = Depends(verify_api_key),
+    _auth: dict = Depends(require_admin),
     _rate: None = Depends(rate_limit_middleware),
 ) -> dict[str, Any]:
     """Deny a pending OS bridge action by action_id."""
