@@ -1,7 +1,7 @@
 """OS File System tool for host-level access — communicates with host bridge."""
 
 import os
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, Field
@@ -10,6 +10,9 @@ from kimiko.tools.base import BaseTool
 
 
 class FileArgs(BaseModel):
+    action: Literal["read", "write", "list"] = Field(
+        ..., description="File operation to perform: 'read', 'write', or 'list'."
+    )
     path: str = Field(..., description="The host-level path of the file/directory.")
     content: str | None = Field(None, description="The content to write to the file (for write actions).")
 
@@ -30,6 +33,8 @@ class OSFileSystem:
 
 
 class OSFileSystemTool(BaseTool):
+    timeout: float = 135.0
+
     def __init__(self) -> None:
         super().__init__(
             name="os_filesystem",

@@ -104,7 +104,8 @@ class ToolExecutor:
         try:
             logger.info("tool_execution_start", tool=tool_name, inputs=redacted_args)
 
-            async with asyncio.timeout(self.timeout):
+            effective_timeout = getattr(tool, "timeout", None) or self.timeout
+            async with asyncio.timeout(effective_timeout):
                 observation = await tool.run(**kwargs)
 
             duration = time.time() - start_time

@@ -757,15 +757,28 @@
             container.textContent = '';
             let label = 'Action requested: ';
             let detail = pending.type || 'unknown';
+            let extra = '';
             if (pending.type === 'terminal') {
                 label = 'Execute command:';
                 detail = pending.command || '';
+                if (pending.cwd) {
+                    extra = `cwd: ${pending.cwd}`;
+                }
             } else if (pending.type === 'file_write') {
                 label = 'Write file to:';
                 detail = pending.path || '';
+                if (typeof pending.content === 'string') {
+                    const preview = pending.content.length > 300
+                        ? pending.content.slice(0, 300) + '...'
+                        : pending.content;
+                    extra = preview;
+                }
             } else if (pending.type === 'automation') {
                 label = 'Automation action:';
                 detail = pending.action || '';
+                if (pending.params && Object.keys(pending.params).length > 0) {
+                    extra = JSON.stringify(pending.params);
+                }
             }
             const labelEl = document.createElement('div');
             labelEl.textContent = pending.id ? `${label} (${pending.id})` : label;
@@ -774,6 +787,12 @@
             codeEl.textContent = detail;
             container.appendChild(labelEl);
             container.appendChild(codeEl);
+            if (extra) {
+                const extraEl = document.createElement('pre');
+                extraEl.style.cssText = 'margin-top:8px; max-height:120px; overflow:auto; background:rgba(0,0,0,0.35); padding:6px 8px; border-radius:4px; font-size:11px; white-space:pre-wrap; word-break:break-all;';
+                extraEl.textContent = extra;
+                container.appendChild(extraEl);
+            }
         }
 
         function checkPendingActions() {
