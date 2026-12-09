@@ -876,28 +876,70 @@
 
         let currentPath = '';
 
+        function getParentPath(rawPath) {
+            if (!rawPath) return '';
+            const normalized = rawPath.replace(/\\/g, '/').replace(/\/+$/, '');
+            const idx = normalized.lastIndexOf('/');
+            if (idx <= 0) return normalized.startsWith('/') ? '/' : normalized + '/';
+            const parent = normalized.slice(0, idx);
+            return /^[A-Za-z]:$/.test(parent) ? parent + '/' : parent;
+        }
+
+        function setEmptyMessage(container, text) {
+            container.textContent = '';
+            const div = document.createElement('div');
+            div.className = 'no-data';
+            div.textContent = text;
+            container.appendChild(div);
+        }
+
         function loadFiles(path = '') {
             const list = document.getElementById('file-list');
-            list.innerHTML = '<div class="no-data">Scanning...</div>';
+            setEmptyMessage(list, 'Scanning...');
 
             bridgeFetch(`/files/list?path=${encodeURIComponent(path)}`)
                 .then(r => r.json())
                 .then(data => {
-                    currentPath = data.path;
-                    let html = `<div class="process-header" style="grid-template-columns: 2fr 1fr; cursor:pointer;" onclick="loadFiles('${data.path.split(/[\\/]/).slice(0, -1).join('/')}')"><div>📁 .. (Up)</div><div>Size</div></div>`;
-                    data.items.forEach(item => {
-                        const icon = item.is_dir ? '📁' : '📄';
-                        html += `
-                            <div class="process-row" style="grid-template-columns: 2fr 1fr; cursor:pointer;" onclick="${item.is_dir ? `loadFiles('${item.path.replace(/\\/g, '/')}')` : `readFile('${item.path.replace(/\\/g, '/')}')`}">
-                                <div class="process-name">${icon} ${item.name}</div>
-                                <div>${item.is_dir ? '-' : (item.size / 1024).toFixed(1) + ' KB'}</div>
-                            </div>
-                        `;
+                    if (data.error) {
+                        setEmptyMessage(list, `Error: ${data.error}`);
+                        return;
+                    }
+                    currentPath = data.path || '';
+                    const frag = document.createDocumentFragment();
+
+                    const header = document.createElement('div');
+                    header.className = 'process-header';
+                    header.style.cssText = 'grid-template-columns: 2fr 1fr; cursor:pointer;';
+                    header.addEventListener('click', () => loadFiles(getParentPath(currentPath)));
+                    const upCol = document.createElement('div');
+                    upCol.textContent = '📁 .. (Up)';
+                    const sizeCol = document.createElement('div');
+                    sizeCol.textContent = 'Size';
+                    header.append(upCol, sizeCol);
+                    frag.appendChild(header);
+
+                    (data.items || []).forEach(item => {
+                        const row = document.createElement('div');
+                        row.className = 'process-row';
+                        row.style.cssText = 'grid-template-columns: 2fr 1fr; cursor:pointer;';
+                        row.addEventListener('click', () => {
+                            if (item.is_dir) loadFiles(item.path);
+                            else readFile(item.path);
+                        });
+                        const nameEl = document.createElement('div');
+                        nameEl.className = 'process-name';
+                        nameEl.textContent = `${item.is_dir ? '📁' : '📄'} ${item.name}`;
+                        const metaEl = document.createElement('div');
+                        metaEl.textContent = item.is_dir ? '-' : `${(item.size / 1024).toFixed(1)} KB`;
+                        row.append(nameEl, metaEl);
+                        frag.appendChild(row);
                     });
-                    list.innerHTML = html;
+
+                    list.textContent = '';
+                    list.appendChild(frag);
                 })
                 .catch(err => {
-                    list.innerHTML = `<div class="no-data">Error: ${err}</div>`;
+                    setEmptyMessage(list, `Error: ${err}`);
                 });
         }
 
@@ -907,9 +949,8 @@
                 .then(data => {
                     if (data.error) alert(data.error);
                     else {
-                        // For Phase 9, we just show a snippet in a popup or console
                         console.log("File content:", data.content);
-                        alert(`File: ${data.path}\n\n${data.content.substring(0, 500)}...`);
+                        alert(`File: ${data.path}\n\n${(data.content || '').substring(0, 500)}...`);
                     }
                 });
         }
@@ -918,18 +959,31 @@
             bridgeFetch(`/terminal/history`)
                 .then(r => r.json())
                 .then(data => {
+                    const history = data.history || [];
+                    if (history.length === 0) return;
                     const hist = document.getElementById('terminal-history');
-                    let html = '';
-                    (data.history || []).forEach(h => {
-                        const time = new Date(h.timestamp * 1000).toLocaleTimeString();
-                        const color = h.status === 'success' ? 'var(--success)' : 'var(--danger)';
-                        html += `<div style="margin-bottom:8px;">
-                            <span style="color:var(--text-secondary)">[${time}]</span> 
-                            <span style="color:${color}">$ ${h.command}</span>
-                            <div style="margin-left:20px; color:rgba(255,255,255,0.4); font-size:0.7rem;">${h.result_preview}...</div>
-                        </div>`;
+                    const frag = document.createDocumentFragment();
+                    history.forEach(h => {
+                        const entry = document.createElement('div');
+                        entry.style.marginBottom = '8px';
+
+                        const timeSpan = document.createElement('span');
+                        timeSpan.style.color = 'var(--text-secondary)';
+                        timeSpan.textContent = `[${new Date(h.timestamp * 1000).toLocaleTimeString()}] `;
+
+                        const cmdSpan = document.createElement('span');
+                        cmdSpan.style.color = h.status === 'success' ? 'var(--success)' : 'var(--danger)';
+                        cmdSpan.textContent = `$ ${h.command}`;
+
+                        const preview = document.createElement('div');
+                        preview.style.cssText = 'margin-left:20px; color:rgba(255,255,255,0.4); font-size:0.7rem;';
+                        preview.textContent = `${h.result_preview || ''}...`;
+
+                        entry.append(timeSpan, cmdSpan, preview);
+                        frag.appendChild(entry);
                     });
-                    if (html) hist.innerHTML = html;
+                    hist.textContent = '';
+                    hist.appendChild(frag);
                 });
         }
         setInterval(loadTerminalHistory, 5000);
@@ -1024,19 +1078,39 @@
                     // Process list
                     const pl = document.getElementById('process-list');
                     const procs = data.processes || [];
-                    let html = `<div class="process-header"><div>Process</div><div>CPU %</div><div>RAM %</div></div>`;
+                    const frag = document.createDocumentFragment();
+                    const header = document.createElement('div');
+                    header.className = 'process-header';
+                    ['Process', 'CPU %', 'RAM %'].forEach(label => {
+                        const col = document.createElement('div');
+                        col.textContent = label;
+                        header.appendChild(col);
+                    });
+                    frag.appendChild(header);
+
                     if (procs.length === 0) {
-                        html += '<div class="no-data" style="padding:15px 0">No process data yet</div>';
+                        const empty = document.createElement('div');
+                        empty.className = 'no-data';
+                        empty.style.padding = '15px 0';
+                        empty.textContent = 'No process data yet';
+                        frag.appendChild(empty);
                     } else {
                         procs.forEach(p => {
-                            html += `<div class="process-row">
-                                <div class="process-name">${p.name}</div>
-                                <div>${p.cpu}%</div>
-                                <div>${p.memory}%</div>
-                            </div>`;
+                            const row = document.createElement('div');
+                            row.className = 'process-row';
+                            const nameEl = document.createElement('div');
+                            nameEl.className = 'process-name';
+                            nameEl.textContent = p.name || '';
+                            const cpuEl = document.createElement('div');
+                            cpuEl.textContent = `${p.cpu}%`;
+                            const memEl = document.createElement('div');
+                            memEl.textContent = `${p.memory}%`;
+                            row.append(nameEl, cpuEl, memEl);
+                            frag.appendChild(row);
                         });
                     }
-                    pl.innerHTML = html;
+                    pl.textContent = '';
+                    pl.appendChild(frag);
                 })
                 .catch(() => { });
         }
@@ -1051,24 +1125,43 @@
                     const grid = document.getElementById('monitors-grid');
                     const mons = data.monitors || [];
                     if (mons.length === 0) {
-                        grid.innerHTML = '<div class="no-data">No monitors detected</div>';
+                        setEmptyMessage(grid, 'No monitors detected');
                         return;
                     }
-                    grid.innerHTML = mons.map(m => `
-                        <div class="monitor-card">
-                            ${m.thumbnail
-                            ? `<img class="monitor-thumb" src="data:image/jpeg;base64,${m.thumbnail}" alt="${m.name}">`
-                            : '<div class="monitor-thumb" style="display:flex;align-items:center;justify-content:center;color:var(--text-secondary)">No preview</div>'
+                    const frag = document.createDocumentFragment();
+                    mons.forEach(m => {
+                        const card = document.createElement('div');
+                        card.className = 'monitor-card';
+                        if (m.thumbnail) {
+                            const img = document.createElement('img');
+                            img.className = 'monitor-thumb';
+                            img.src = `data:image/jpeg;base64,${m.thumbnail}`;
+                            img.alt = m.name || 'Monitor';
+                            card.appendChild(img);
+                        } else {
+                            const placeholder = document.createElement('div');
+                            placeholder.className = 'monitor-thumb';
+                            placeholder.style.cssText = 'display:flex;align-items:center;justify-content:center;color:var(--text-secondary)';
+                            placeholder.textContent = 'No preview';
+                            card.appendChild(placeholder);
                         }
-                            <div class="monitor-info">
-                                <span class="monitor-name">${m.name}</span>
-                                <span class="monitor-res">${m.width}×${m.height}</span>
-                            </div>
-                        </div>
-                    `).join('');
+                        const info = document.createElement('div');
+                        info.className = 'monitor-info';
+                        const nameEl = document.createElement('span');
+                        nameEl.className = 'monitor-name';
+                        nameEl.textContent = m.name || '';
+                        const resEl = document.createElement('span');
+                        resEl.className = 'monitor-res';
+                        resEl.textContent = `${m.width}×${m.height}`;
+                        info.append(nameEl, resEl);
+                        card.appendChild(info);
+                        frag.appendChild(card);
+                    });
+                    grid.textContent = '';
+                    grid.appendChild(frag);
                 })
                 .catch(() => {
-                    document.getElementById('monitors-grid').innerHTML = '<div class="no-data">Error loading monitors</div>';
+                    setEmptyMessage(document.getElementById('monitors-grid'), 'Error loading monitors');
                 });
         }
 
@@ -1080,19 +1173,30 @@
                     const list = document.getElementById('memory-list');
                     const facts = data.facts || [];
                     if (facts.length === 0) {
-                        list.innerHTML = '<div class="no-data">No memories stored yet. Start chatting to build memory!</div>';
+                        setEmptyMessage(list, 'No memories stored yet. Start chatting to build memory!');
                         return;
                     }
-                    list.innerHTML = facts.map(f => `
-                        <div class="memory-card">
-                            <div class="memory-category">${f.category || 'General'}</div>
-                            <div class="memory-fact">${f.fact || f.text || ''}</div>
-                            <div class="memory-confidence">Confidence: ${f.confidence ? (f.confidence * 100).toFixed(0) + '%' : 'N/A'}</div>
-                        </div>
-                    `).join('');
+                    const frag = document.createDocumentFragment();
+                    facts.forEach(f => {
+                        const card = document.createElement('div');
+                        card.className = 'memory-card';
+                        const catEl = document.createElement('div');
+                        catEl.className = 'memory-category';
+                        catEl.textContent = f.category || 'General';
+                        const factEl = document.createElement('div');
+                        factEl.className = 'memory-fact';
+                        factEl.textContent = f.fact || f.text || '';
+                        const confEl = document.createElement('div');
+                        confEl.className = 'memory-confidence';
+                        confEl.textContent = `Confidence: ${f.confidence ? (f.confidence * 100).toFixed(0) + '%' : 'N/A'}`;
+                        card.append(catEl, factEl, confEl);
+                        frag.appendChild(card);
+                    });
+                    list.textContent = '';
+                    list.appendChild(frag);
                 })
                 .catch(() => {
-                    document.getElementById('memory-list').innerHTML = '<div class="no-data">Error loading memories</div>';
+                    setEmptyMessage(document.getElementById('memory-list'), 'Error loading memories');
                 });
         }
 
