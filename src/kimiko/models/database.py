@@ -62,6 +62,7 @@ class ApiKey(Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
     key_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    key_lookup_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     role: Mapped[str] = mapped_column(String(50), default="user")  # user, admin
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -75,6 +76,7 @@ class ApiKey(Base):
 
     __table_args__ = (
         Index("ix_api_keys_key_hash", "key_hash"),
+        Index("ix_api_keys_lookup_hash", "key_lookup_hash"),
         Index("ix_api_keys_user_id", "user_id"),
     )
 

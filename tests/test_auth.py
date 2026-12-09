@@ -88,19 +88,29 @@ async def test_database_backed_keys_are_verified(monkeypatch, auth_env):
         user_id=uuid.uuid4(),
         role="user",
         key_hash=auth.hash_api_key("database-key"),
+        key_lookup_hash=None,
+        last_used_at=None,
         is_active=True,
     )
 
     class FakeResult:
+        def __init__(self, rows):
+            self._rows = rows
+
         def scalars(self):
             return self
 
         def all(self):
-            return [row]
+            return self._rows
 
     class FakeSession:
+        def __init__(self):
+            self.calls = 0
+
         async def execute(self, statement):
-            return FakeResult()
+            self.calls += 1
+            # First query is indexed lookup (empty for legacy row); second is legacy fallback.
+            return FakeResult([] if self.calls == 1 else [row])
 
     @asynccontextmanager
     async def fake_session_scope():
@@ -114,10 +124,59 @@ async def test_database_backed_keys_are_verified(monkeypatch, auth_env):
         "role": "user",
         "key_id": str(row.id),
     }
+    assert row.last_used_at is not None
+    assert row.key_lookup_hash == auth.lookup_hash_for("database-key")
     assert auth_env.values[auth._cache_key_for("database-key")]
 
     with pytest.raises(HTTPException):
         await auth.verify_api_key(credentials("wrong-key"))
+
+
+@pytest.mark.asyncio()
+async def test_indexed_key_lookup_skips_legacy_scan_and_uses_to_thread(monkeypatch, auth_env):
+    row = SimpleNamespace(
+        id=uuid.uuid4(),
+        user_id=uuid.uuid4(),
+        role="admin",
+        key_hash=auth.hash_api_key("indexed-key"),
+        key_lookup_hash=auth.lookup_hash_for("indexed-key"),
+        last_used_at=None,
+        is_active=True,
+    )
+    queries = []
+
+    class FakeResult:
+        def scalars(self):
+            return self
+
+        def all(self):
+            return [row]
+
+    class FakeSession:
+        async def execute(self, statement):
+            queries.append(statement)
+            return FakeResult()
+
+    @asynccontextmanager
+    async def fake_session_scope():
+        yield FakeSession()
+
+    monkeypatch.setattr(auth, "session_scope", fake_session_scope)
+
+    to_thread_calls = []
+    orig_to_thread = auth.asyncio.to_thread
+
+    async def tracked_to_thread(fn, *args, **kwargs):
+        to_thread_calls.append(fn)
+        return await orig_to_thread(fn, *args, **kwargs)
+
+    monkeypatch.setattr(auth.asyncio, "to_thread", tracked_to_thread)
+
+    user_info = await auth.verify_api_key(credentials("indexed-key"))
+    assert user_info["role"] == "admin"
+    assert len(queries) == 1
+    assert to_thread_calls == [auth.verify_key_hash]
+    assert row.last_used_at is not None
 
 
 @pytest.mark.asyncio()
