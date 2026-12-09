@@ -127,17 +127,29 @@ class RetrievalEngine:
             )
             winners.append(winner)
 
-        return passthrough + winners
+        combined = passthrough + winners
+        combined.sort(
+            key=lambda item: (
+                float(item.get("final_score") or item.get("score") or 0.0),
+                self._conflict_sort_key(item),
+            ),
+            reverse=True,
+        )
+        return combined
 
     @staticmethod
     def _passes_threshold(item: dict, default_threshold: float) -> bool:
-        """Source-aware thresholding to avoid dropping stable long-term memories."""
+        """Source-aware thresholding to avoid dropping stable long-term or older document memories."""
         source = str(item.get("source", ""))
         score = float(item.get("final_score") or item.get("score") or 0.0)
 
         # Long-term and fact-store entries are already curated; keep them with a lower cutoff.
         if source in {"long_term", "fact_store"}:
             return score >= 0.45
+        semantic_score = item.get("semantic_score")
+        if source == "semantic" and semantic_score is not None:
+            return float(semantic_score) >= 0.35 or score >= default_threshold
+        return score >= default_threshold
         return score >= default_threshold
 
     @staticmethod
@@ -303,7 +315,7 @@ class RetrievalEngine:
             all_results = list(best_by_text.values())
 
         # 5. Rank all results with hybrid scoring
-        min_retrieval_score = 0.65
+        min_retrieval_score = 0.40
         if all_results:
             ranked = self.ranker.rank(all_results)
             ranked = self._resolve_conflicts(ranked)

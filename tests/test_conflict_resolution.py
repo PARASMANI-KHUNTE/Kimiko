@@ -178,6 +178,27 @@ class TestConflictResolution(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(resolved), 1)
         self.assertIn("favorite language is Rust", resolved[0]["text"])
 
+    def test_conflict_winners_stay_sorted_by_score_and_older_docs_pass_threshold(self):
+        engine = RetrievalEngine(memory_manager=_FakeMemoryManager())
+        now = datetime(2026, 3, 9, 12, 0, 0, tzinfo=UTC).timestamp()
+
+        ranked = [
+            {"text": "My favorite color is blue.", "source": "fact_store", "final_score": 2.2, "metadata": {"timestamp": now}},
+            {"text": "General note 1", "source": "semantic", "final_score": 0.7, "metadata": {"timestamp": now}},
+            {"text": "General note 2", "source": "semantic", "final_score": 0.6, "metadata": {"timestamp": now}},
+        ]
+        resolved = engine._resolve_conflicts(ranked)
+        self.assertIn("favorite color is blue", resolved[0]["text"])
+
+        old_doc = {
+            "text": "Architecture guide",
+            "source": "semantic",
+            "semantic_score": 0.85,
+            "final_score": 0.55,
+            "metadata": {"timestamp": now - 30 * 86400},
+        }
+        self.assertTrue(engine._passes_threshold(old_doc, 0.40))
+
 
 if __name__ == "__main__":
     unittest.main()

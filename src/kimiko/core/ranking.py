@@ -94,6 +94,9 @@ class RetrievalRanker:
             item_tags = metadata.get("tags") or []
 
             importance_score = item.get("importance", 0.5)
+            confidence_score = item.get("confidence", metadata.get("confidence", 1.0))
+            if confidence_score is None:
+                confidence_score = 1.0
             recency_score = self.compute_recency_score(timestamp, now)
 
             if item_tags and query_tag_set:
@@ -108,6 +111,7 @@ class RetrievalRanker:
                 + self.recency_weight * recency_score
                 + self.tag_weight * tag_score
                 + self.importance_weight * importance_score
+                + self.fact_confidence_weight * float(confidence_score)
             )
 
             # Phase 3.5: Priority Boost for identity and preference facts
@@ -116,7 +120,12 @@ class RetrievalRanker:
                 final_score += 1.5
 
             # Mutate a shallow copy; avoids re-reading dict keys during sort.
-            scored_item = {**item, "final_score": final_score, "_timestamp": timestamp}
+            scored_item = {
+                **item,
+                "semantic_score": semantic_score,
+                "final_score": final_score,
+                "_timestamp": timestamp,
+            }
             scored.append(scored_item)
 
         # Sort by final score descending, then by timestamp descending (newer first) as tiebreaker
