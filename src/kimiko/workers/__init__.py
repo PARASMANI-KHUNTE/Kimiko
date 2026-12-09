@@ -6,8 +6,10 @@ Broker: Redis (Fix #8 review round 2).
 from __future__ import annotations
 
 from celery import Celery
+from celery.signals import worker_process_shutdown
 
 from kimiko.config import get_settings
+from kimiko.workers.async_runner import close_loop
 
 settings = get_settings()
 
@@ -33,3 +35,9 @@ celery_app.conf.update(
 import kimiko.workers.embedding_worker  # noqa: E402, F401
 import kimiko.workers.fact_worker  # noqa: E402, F401
 import kimiko.workers.memory_worker  # noqa: E402, F401
+
+
+@worker_process_shutdown.connect
+def _on_worker_process_shutdown(**_kwargs) -> None:
+    """Close the worker thread's persistent event loop on process shutdown."""
+    close_loop()

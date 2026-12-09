@@ -157,15 +157,16 @@ class TokenManager:
             self._encodings[encoding_name] = tiktoken.get_encoding(encoding_name)
         return self._encodings[encoding_name]
 
+    def _message_tokens(self, msg: Message) -> int:
+        """Count tokens for a single message including role overhead and images."""
+        total = self.count_tokens(msg.content) + 4
+        if msg.images:
+            total += len(msg.images) * self.IMAGE_TOKEN_ESTIMATE
+        return total
+
     def count_messages_tokens(self, messages: list[Message]) -> int:
         """Count total tokens across a list of messages including images."""
-        total = 0
-        for msg in messages:
-            # ~4 tokens overhead per message for role + formatting
-            total += self.count_tokens(msg.content) + 4
-            if msg.images:
-                total += len(msg.images) * self.IMAGE_TOKEN_ESTIMATE
-        return total
+        return sum(self._message_tokens(msg) for msg in messages)
 
     def get_budget(self, model: str) -> dict[str, int]:
         """Get the token budget for a specific model."""
@@ -193,12 +194,12 @@ class TokenManager:
 
         # Always keep the last message
         kept_reversed = [messages[-1]]
-        remaining = max_tokens - self.count_tokens(messages[-1].content) - 4
+        remaining = max_tokens - self._message_tokens(messages[-1])
 
         # Walk backwards collecting the newest messages that fit. Appending and
         # reversing at the end is O(n); the old ``insert(0, ...)`` was O(n²).
         for msg in reversed(messages[:-1]):
-            msg_tokens = self.count_tokens(msg.content) + 4
+            msg_tokens = self._message_tokens(msg)
             if remaining - msg_tokens < 0:
                 break
             kept_reversed.append(msg)
@@ -218,6 +219,8 @@ class TokenManager:
 
     def truncate_text(self, text: str, max_tokens: int) -> str:
         """Truncate text to fit within token budget."""
+        if max_tokens <= 0:
+            return ""
         max_chars = max_tokens * self.CHARS_PER_TOKEN
         if len(text) <= max_chars:
             return text
@@ -239,6 +242,12 @@ class TokenManager:
 
         # Account for images if any
         image_tokens = image_count * self.IMAGE_TOKEN_ESTIMATE
+
+        # Adjust retrieval budget based on actual retrieved knowledge_tokens so
+        # unused retrieval headroom doesn't force history/memories to shrink.
+        if knowledge_tokens > 0:
+            base_retrieval = budget.get("retrieval", 1000)
+            budget["retrieval"] = min(base_retrieval, max(100, knowledge_tokens + 64))
 
         # Dynamic Scaling: Shrink history budget based on image token ratio
         if image_tokens > 0:

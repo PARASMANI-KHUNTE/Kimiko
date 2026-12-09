@@ -7,6 +7,7 @@ import json
 import structlog
 from pydantic import BaseModel, Field
 
+from kimiko.core.token_manager import TokenManager
 from kimiko.models.schemas import Message
 from kimiko.services.llm import get_llm_service
 
@@ -46,17 +47,33 @@ class ExtractedFact(BaseModel):
 class FactExtractionService:
     """Uses LLM to extract structured facts from dialogue."""
 
-    def __init__(self, model: str = "qwen3.5:4b") -> None:
+    def __init__(self, model: str = "qwen3.5:4b", max_history_tokens: int = 3000) -> None:
         self.model = model
-        self.llm = get_llm_service()
+        self.max_history_tokens = max_history_tokens
+        self._llm = None
+        self.token_manager = TokenManager()
+
+    @property
+    def llm(self):
+        """Lazily resolve the LLM service so construction doesn't require init."""
+        if self._llm is None:
+            self._llm = get_llm_service()
+        return self._llm
+
+    @llm.setter
+    def llm(self, value) -> None:
+        self._llm = value
 
     async def extract(self, messages: list[Message]) -> list[ExtractedFact]:
         """Extract facts from a list of messages."""
         if not messages:
             return []
 
+        budgeted_messages = self.token_manager.truncate_messages(
+            messages, self.max_history_tokens
+        )
         # Format conversation for prompt (join is O(n); repeated += was O(n²)).
-        conv_text = "\n".join(f"{m.role}: {m.content}" for m in messages)
+        conv_text = "\n".join(f"{m.role}: {m.content}" for m in budgeted_messages)
 
         prompt = FACT_EXTRACTION_PROMPT.format(conversation=conv_text)
 

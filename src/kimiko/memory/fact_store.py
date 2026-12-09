@@ -43,12 +43,13 @@ class FactStore:
             select(UserFact).where(UserFact.user_id == user_uuid)
         )
         index: dict[tuple[str, str], UserFact] = {
-            (row.category, row.fact): row for row in result.scalars().all()
+            (row.category.strip().casefold(), row.fact.strip().casefold()): row
+            for row in result.scalars().all()
         }
         now = datetime.now(UTC)
 
         for fact in facts:
-            key = (fact.category, fact.fact)
+            key = (fact.category.strip().casefold(), fact.fact.strip().casefold())
             existing = index.get(key)
 
             if existing is not None:
@@ -76,7 +77,7 @@ class FactStore:
                 stored_count += 1
                 logger.debug("fact_stored", category=fact.category, fact=fact.fact)
 
-        await self.session.commit()
+        await self.session.flush()
         return stored_count
 
     async def get_facts(
@@ -126,6 +127,8 @@ class FactStore:
         decayed_count = 0
 
         for fact in facts:
+            if fact.last_seen is None:
+                continue
             # Ensure timezone awareness
             last_seen = (
                 fact.last_seen.replace(tzinfo=UTC)
@@ -140,7 +143,7 @@ class FactStore:
                 fact.confidence_score = max(MIN_CONFIDENCE, new_conf)
                 decayed_count += 1
 
-        await self.session.commit()
+        await self.session.flush()
 
         logger.info("fact_decay_applied", user_id=user_id, decayed_count=decayed_count)
         return decayed_count

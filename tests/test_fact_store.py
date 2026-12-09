@@ -32,7 +32,8 @@ class TestFactStore(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(count, 1)
         self.session.add.assert_called_once()
-        self.session.commit.assert_called_once()
+        self.session.flush.assert_called_once()
+        self.session.commit.assert_not_called()
 
         # Verify the new fact object
         added_fact = self.session.add.call_args[0][0]
@@ -73,7 +74,8 @@ class TestFactStore(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(existing_fact.confidence_score, 0.6)  # 0.5 + 0.1 boost
         self.assertEqual(existing_fact.verification_count, 2)
         self.assertEqual(existing_fact.importance, 0.9)  # Updated to max
-        self.session.commit.assert_called_once()
+        self.session.flush.assert_called_once()
+        self.session.commit.assert_not_called()
         # Exactly one SELECT for the whole batch (no N+1).
         self.assertEqual(self.session.execute.await_count, 1)
 
@@ -94,7 +96,41 @@ class TestFactStore(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(decayed, 1)
         self.assertLess(fact.confidence_score, 0.8)
-        self.session.commit.assert_called_once()
+        self.session.flush.assert_called_once()
+        self.session.commit.assert_not_called()
+
+    async def test_store_facts_deduplicates_case_insensitively(self):
+        existing_fact = UserFact(
+            user_id=uuid.UUID(self.user_id),
+            category="preference",
+            fact="Likes Pizza",
+            confidence_score=0.5,
+            verification_count=1,
+            importance=0.5,
+        )
+        self.session.execute.return_value = _result([existing_fact])
+
+        facts = [ExtractedFact(category="Preference", fact="likes pizza", importance=0.8)]
+        count = await self.store.store_facts(self.user_id, facts)
+
+        self.assertEqual(count, 0)
+        self.assertEqual(existing_fact.verification_count, 2)
+        self.session.add.assert_not_called()
+
+    async def test_apply_decay_skips_none_last_seen(self):
+        fact = UserFact(
+            user_id=uuid.UUID(self.user_id),
+            category="preference",
+            fact="likes pizza",
+            confidence_score=0.8,
+            verification_count=1,
+            importance=0.5,
+        )
+        fact.last_seen = None
+        self.session.execute.return_value = _result([fact])
+
+        decayed = await self.store.apply_decay(self.user_id)
+        self.assertEqual(decayed, 0)
 
 
 if __name__ == "__main__":
