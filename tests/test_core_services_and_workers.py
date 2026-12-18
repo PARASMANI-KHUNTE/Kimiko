@@ -207,6 +207,7 @@ class TestWorkers:
         from kimiko.workers import celery_app, embedding_worker, fact_worker, memory_worker
 
         assert celery_app is not None
-        assert hasattr(embedding_worker, "generate_and_store_embedding")
-        assert hasattr(fact_worker, "extract_and_store_facts")
+        assert hasattr(embedding_worker, "embed_and_index")
+        assert hasattr(fact_worker, "extract_user_facts")
         assert hasattr(memory_worker, "summarize_conversation")
+        assert hasattr(memory_worker, "cleanup_expired_sessions")
