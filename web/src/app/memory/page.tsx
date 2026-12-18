@@ -63,8 +63,8 @@ export default function MemoryPage() {
             const failures = [factsRes, memoriesRes, docsRes]
                 .filter((r): r is PromiseRejectedResult => r.status === "rejected")
                 .map((r) => (r.reason instanceof Error ? r.reason.message : "Load error"));
-            if (failures.length === 3) {
-                setError(failures[0]);
+            if (failures.length > 0) {
+                setError(failures.join("; "));
             }
         } finally {
             setLoaded(true);
@@ -138,8 +138,12 @@ export default function MemoryPage() {
 
     const handleUploadDocument = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (uploading) return;
         const file = fileInputRef.current?.files?.[0];
-        if (!file || uploading) return;
+        if (!file) {
+            setError("Please select a file to upload.");
+            return;
+        }
         setUploading(true);
         setError(null);
         setStatusMsg(null);

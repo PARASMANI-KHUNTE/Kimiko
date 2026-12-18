@@ -49,13 +49,16 @@ async function proxy(
   headers.set("Authorization", `Bearer ${apiKey}`);
 
   try {
-    const upstream = await fetch(target, {
+    const hasBody = request.method !== "GET" && request.method !== "HEAD";
+    const fetchInit: RequestInit & { duplex?: "half" } = {
       method: request.method,
       headers,
-      body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
+      body: hasBody ? request.body : undefined,
       signal: request.signal,
       cache: "no-store",
-    });
+      ...(hasBody && request.body ? { duplex: "half" } : {}),
+    };
+    const upstream = await fetch(target, fetchInit);
 
     const responseHeaders = new Headers();
     const contentType = upstream.headers.get("content-type");
