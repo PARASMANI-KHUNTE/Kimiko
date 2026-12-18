@@ -69,17 +69,22 @@ export default function ChatPage() {
         setSessionId(sid);
 
         const savedModel = localStorage.getItem(MODEL_KEY);
-        if (savedModel) setModel(savedModel);
+        if (savedModel) {
+            setModel(savedModel);
+            setActiveModel(savedModel);
+        }
 
         getModels().then((catalog) => {
             if (catalog.length === 0) return;
             setModels(catalog);
             // If the saved/default model isn't installed, fall back to one that is.
-            setModel((prev) =>
-                catalog.some((m) => m.id === prev)
+            setModel((prev) => {
+                const resolved = catalog.some((m) => m.id === prev)
                     ? prev
-                    : (catalog.find((m) => m.available)?.id ?? catalog[0].id)
-            );
+                    : (catalog.find((m) => m.available)?.id ?? catalog[0].id);
+                setActiveModel(resolved);
+                return resolved;
+            });
         });
 
         setHistoryLoading(true);
@@ -143,10 +148,18 @@ export default function ChatPage() {
 
             setMessages((prev) => {
                 const base = removeTrailingEmptyAssistant(prev);
-                const next = appendUser
-                    ? [...base, { role: "user" as const, content: prompt }]
-                    : base;
-                return [...next, { role: "assistant" as const, content: "" }];
+                if (appendUser) {
+                    return [
+                        ...base,
+                        { role: "user" as const, content: prompt },
+                        { role: "assistant" as const, content: "" },
+                    ];
+                }
+                const withoutPartialAssistant =
+                    base.length > 0 && base[base.length - 1].role === "assistant"
+                        ? base.slice(0, -1)
+                        : base;
+                return [...withoutPartialAssistant, { role: "assistant" as const, content: "" }];
             });
 
             setLoading(true);

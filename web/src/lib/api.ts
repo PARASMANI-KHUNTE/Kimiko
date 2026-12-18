@@ -96,6 +96,15 @@ async function describeError(resp: Response): Promise<string> {
     try {
         const data = await resp.json();
         if (typeof data?.detail === "string") return data.detail;
+        if (Array.isArray(data?.detail)) {
+            const msgs = data.detail
+                .map((item: { loc?: unknown[]; msg?: string }) => {
+                    const loc = Array.isArray(item?.loc) ? item.loc.join(".") : "";
+                    return loc && item?.msg ? `${loc}: ${item.msg}` : item?.msg;
+                })
+                .filter(Boolean);
+            if (msgs.length > 0) return msgs.join("; ");
+        }
         if (typeof data?.message === "string") return data.message;
     } catch {
         // Fall through to the status line below.

@@ -107,7 +107,7 @@ export default function Sidebar() {
 }
 
 function ServiceStatus() {
-    const [status, setStatus] = useState<"checking" | "online" | "offline">("checking");
+    const [status, setStatus] = useState<"checking" | "online" | "degraded" | "offline">("checking");
 
     useEffect(() => {
         let cancelled = false;
@@ -117,7 +117,13 @@ function ServiceStatus() {
             try {
                 const health = await checkHealth();
                 if (!cancelled) {
-                    setStatus(health.status === "ok" ? "online" : "offline");
+                    setStatus(
+                        health.status === "ok"
+                            ? "online"
+                            : health.status === "degraded"
+                            ? "degraded"
+                            : "offline"
+                    );
                 }
             } catch {
                 if (!cancelled) setStatus("offline");
@@ -135,6 +141,7 @@ function ServiceStatus() {
     const meta = {
         checking: { dot: "bg-[var(--warning)]", text: "Checking…", label: "Checking API status" },
         online: { dot: "bg-[var(--success)]", text: "Online", label: "API is online" },
+        degraded: { dot: "bg-[var(--warning)]", text: "Degraded", label: "API is degraded" },
         offline: { dot: "bg-[var(--error)]", text: "Offline", label: "API is offline" },
     }[status];
 

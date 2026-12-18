@@ -253,23 +253,33 @@ export default function PluginsPage() {
                     ) : (
                         <div className="space-y-2">
                             {activity.map((entry, idx) => (
-                                <div key={idx} className="card p-3.5 flex flex-col sm:flex-row sm:items-center gap-2 text-xs">
-                                    <span className="font-mono font-semibold text-[var(--text-primary)]">
-                                        {entry.tool}
-                                    </span>
-                                    <span
-                                        className={`badge ${
-                                            entry.status === "success" ? "badge-accent" : ""
-                                        }`}
-                                    >
-                                        {entry.status}
-                                    </span>
-                                    <span className="font-mono text-[var(--text-muted)]">
-                                        {entry.duration_ms}ms
-                                    </span>
-                                    <span className="font-mono text-[var(--text-secondary)] truncate flex-1">
-                                        {JSON.stringify(entry.arguments)}
-                                    </span>
+                                <div key={idx} className="card p-3.5 flex flex-col gap-1.5 text-xs">
+                                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                                        <span className="font-mono font-semibold text-[var(--text-primary)]">
+                                            {entry.tool}
+                                        </span>
+                                        <span
+                                            className={`badge ${
+                                                entry.status === "success" ? "badge-accent" : ""
+                                            }`}
+                                        >
+                                            {entry.status}
+                                        </span>
+                                        <span className="font-mono text-[var(--text-muted)]">
+                                            {entry.duration_ms}ms
+                                        </span>
+                                        <span className="font-mono text-[var(--text-muted)]">
+                                            {new Date(entry.timestamp).toLocaleTimeString()}
+                                        </span>
+                                        <span className="font-mono text-[var(--text-secondary)] truncate flex-1">
+                                            {JSON.stringify(entry.arguments)}
+                                        </span>
+                                    </div>
+                                    {entry.error_preview && (
+                                        <p className="font-mono text-[var(--error)] break-words">
+                                            {entry.error_preview}
+                                        </p>
+                                    )}
                                 </div>
                             ))}
                         </div>

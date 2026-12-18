@@ -53,11 +53,24 @@ export default function AgentPanel() {
     }, []);
 
     useEffect(() => {
-        refreshApproval();
+        void refreshApproval();
+    }, [refreshApproval]);
+
+    useEffect(() => {
+        if (!loading && pendingApproval === null) return;
         const intervalMs = loading ? 1200 : 4000;
-        const timer = setInterval(refreshApproval, intervalMs);
+        const timer = setInterval(() => {
+            if (typeof document !== "undefined" && document.hidden) return;
+            void refreshApproval();
+        }, intervalMs);
         return () => clearInterval(timer);
-    }, [loading, refreshApproval]);
+    }, [loading, pendingApproval, refreshApproval]);
+
+    useEffect(() => {
+        return () => {
+            abortRef.current?.abort();
+        };
+    }, []);
 
     const handleDecision = async (approve: boolean) => {
         if (!pendingApproval || approvalBusy) return;
