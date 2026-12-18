@@ -16,10 +16,10 @@ from kimiko.config import get_settings
 # Alembic Config object
 config = context.config
 
-# Setup dynamic database URL
+# Setup dynamic database URL (escape '%' for ConfigParser interpolation)
 settings = get_settings()
 db_url = os.environ.get("KIMIKO_DATABASE_URL", settings.database_url)
-config.set_main_option("sqlalchemy.url", db_url)
+config.set_main_option("sqlalchemy.url", db_url.replace("%", "%%"))
 
 # Logging
 if config.config_file_name is not None:

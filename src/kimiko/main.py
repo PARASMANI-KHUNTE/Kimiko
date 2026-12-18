@@ -32,11 +32,25 @@ async def lifespan(app: FastAPI):
 
     # 1-3. Redis, PostgreSQL, and Qdrant are independent; connect in parallel
     # so cold starts are not the sum of three sequential handshakes.
-    from kimiko.db.qdrant import init_qdrant
-    from kimiko.db.redis import init_redis
-    from kimiko.db.session import init_db
+    from kimiko.db.qdrant import close_qdrant, init_qdrant
+    from kimiko.db.redis import close_redis, init_redis
+    from kimiko.db.session import close_db, init_db
 
-    await asyncio.gather(init_redis(), init_db(), init_qdrant())
+    init_results = await asyncio.gather(
+        init_redis(), init_db(), init_qdrant(), return_exceptions=True
+    )
+    init_errors = [res for res in init_results if isinstance(res, BaseException)]
+    if init_errors:
+        for name, closer in (
+            ("qdrant", close_qdrant),
+            ("redis", close_redis),
+            ("db", close_db),
+        ):
+            try:
+                await closer()
+            except Exception as exc:
+                logger.warning("startup_rollback_close_failed", service=name, error=str(exc))
+        raise init_errors[0]
     logger.info("datastores_connected")
 
     # 4. LLM Service (Ollama)
@@ -78,11 +92,17 @@ async def lifespan(app: FastAPI):
     from kimiko.services.embedding import close_embedding_service
     from kimiko.services.llm import close_llm_service
 
-    await close_llm_service()
-    await close_embedding_service()
-    await close_qdrant()
-    await close_redis()
-    await close_db()
+    for name, closer in (
+        ("llm", close_llm_service),
+        ("embedding", close_embedding_service),
+        ("qdrant", close_qdrant),
+        ("redis", close_redis),
+        ("db", close_db),
+    ):
+        try:
+            await closer()
+        except Exception as exc:
+            logger.warning("shutdown_cleanup_failed", service=name, error=str(exc))
 
     logger.info("kimiko_stopped")
 

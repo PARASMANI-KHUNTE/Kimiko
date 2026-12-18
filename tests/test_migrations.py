@@ -14,7 +14,8 @@ from kimiko.models.database import Base
 BASE_REVISION = "5f8a1c2d3e4b"
 USER_FACT_REVISION = "904f1b76fdd3"
 INDEX_REVISION = "b7c9d1e2f3a4"
-HEAD_REVISION = "c8d4e5f6a7b8"
+SEED_REVISION = "c8d4e5f6a7b8"
+HEAD_REVISION = "d1e2f3a4b5c6"
 
 
 def _alembic_config() -> Config:
@@ -35,6 +36,7 @@ def test_revision_chain_starts_with_core_tables():
     ordered = list(script.walk_revisions())
     assert [rev.revision for rev in ordered] == [
         HEAD_REVISION,
+        SEED_REVISION,
         INDEX_REVISION,
         USER_FACT_REVISION,
         BASE_REVISION,
@@ -49,7 +51,8 @@ def test_revision_chain_starts_with_core_tables():
 
     assert revisions[USER_FACT_REVISION].down_revision == BASE_REVISION
     assert revisions[INDEX_REVISION].down_revision == USER_FACT_REVISION
-    assert revisions[HEAD_REVISION].down_revision == INDEX_REVISION
+    assert revisions[SEED_REVISION].down_revision == INDEX_REVISION
+    assert revisions[HEAD_REVISION].down_revision == SEED_REVISION
 
 
 def test_offline_upgrade_builds_complete_schema(capsys, monkeypatch):
@@ -79,6 +82,19 @@ def test_offline_upgrade_builds_complete_schema(capsys, monkeypatch):
         )
 
     assert "11111111-1111-1111-1111-111111111111" in sql
+    assert "DESC" in sql
+    assert "md5" in sql
+
+
+def test_alembic_env_escapes_percent_in_database_url(capsys, monkeypatch):
+    monkeypatch.setenv(
+        "KIMIKO_DATABASE_URL",
+        "postgresql+asyncpg://kimiko:p%40ss%25word@localhost:5432/kimiko",
+    )
+    config = _alembic_config()
+    command.upgrade(config, "head", sql=True)
+    sql = capsys.readouterr().out
+    assert "CREATE TABLE IF NOT EXISTS users" in sql
 
 
 def test_offline_downgrade_reverses_complete_schema(capsys, monkeypatch):

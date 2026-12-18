@@ -162,7 +162,7 @@ class UserFact(Base):
     __table_args__ = (
         Index("ix_user_facts_user_id", "user_id"),
         Index("ix_user_facts_category", "category"),
-        Index("ix_user_facts_lookup", "user_id", "category", "fact", unique=True),
+        Index("ix_user_facts_lookup", "user_id", "category", func.md5(fact), unique=True),
         # Covers get_facts(): WHERE user_id=? AND confidence_score>=? ORDER BY last_seen DESC
         Index(
             "ix_user_facts_user_confidence_seen",
