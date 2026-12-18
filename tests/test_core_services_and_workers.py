@@ -211,3 +211,23 @@ class TestWorkers:
         assert hasattr(fact_worker, "extract_user_facts")
         assert hasattr(memory_worker, "summarize_conversation")
         assert hasattr(memory_worker, "cleanup_expired_sessions")
+
+
+class TestVisionEngine:
+    def test_validate_and_preprocess_converts_rgba_png_to_jpeg(self):
+        import base64
+        import io
+
+        from PIL import Image
+
+        from kimiko.services.vision_engine import VisionEngine
+
+        buf = io.BytesIO()
+        Image.new("RGBA", (64, 64), (255, 0, 0, 128)).save(buf, format="PNG")
+        b64 = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("utf-8")
+
+        engine = VisionEngine()
+        out_b64 = engine.validate_and_preprocess(b64)
+        out_img = Image.open(io.BytesIO(base64.b64decode(out_b64)))
+        assert out_img.format == "JPEG"
+        assert out_img.mode == "RGB"

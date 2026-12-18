@@ -28,13 +28,18 @@ class VisionEngine:
         Returns the processed image as a base64 string.
         """
         try:
-            # 1. Decode
-            img_data = base64.b64decode(base64_image)
+            # 1. Decode (strip optional data URL prefix)
+            payload = base64_image.split(",", 1)[1] if base64_image.startswith("data:") and "," in base64_image else base64_image
+            img_data = base64.b64decode(payload)
             img = Image.open(io.BytesIO(img_data))
 
-            # 2. Check format
-            if img.format not in ["JPEG", "PNG", "WEBP"]:
-                # Attempt to convert to RGB/JPEG
+            # 2. Ensure RGB mode for JPEG encoding (handles RGBA/P/LA PNGs & WEBPs)
+            if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                rgba = img.convert("RGBA")
+                background = Image.new("RGB", rgba.size, (255, 255, 255))
+                background.paste(rgba, mask=rgba.split()[3])
+                img = background
+            elif img.mode != "RGB":
                 img = img.convert("RGB")
 
             # 3. Resize if necessary

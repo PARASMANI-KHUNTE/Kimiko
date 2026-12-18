@@ -65,6 +65,9 @@ async def _prepare_agent_run(
     )
 
     if body.images:
+        body.images = [
+            orchestrator.vision_engine.validate_and_preprocess(img) for img in body.images
+        ]
         await orchestrator.scheduler.schedule_vision(
             orchestrator.vision_engine.get_vision_model()
         )
