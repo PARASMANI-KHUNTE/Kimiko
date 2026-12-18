@@ -31,7 +31,7 @@ jobs:
         env:
           PYTHONPATH: src
         run: |
-          pytest tests/test_schemas.py tests/test_perf_primitives.py tests/test_core.py tests/test_migrations.py tests/test_os_bridge_auth.py tests/test_tool_executor.py tests/test_observability.py tests/test_stream_grounding.py -v
+          pytest tests/test_schemas.py tests/test_perf_primitives.py tests/test_core.py tests/test_migrations.py tests/test_os_bridge_auth.py tests/test_tool_executor.py tests/test_observability.py tests/test_stream_grounding.py tests/test_docker_config.py -v
 
   web:
     name: Web Dashboard (Lint & Build)
