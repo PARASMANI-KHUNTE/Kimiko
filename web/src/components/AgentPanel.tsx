@@ -45,7 +45,20 @@ export default function AgentPanel() {
     const [error, setError] = useState<string | null>(null);
     const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
     const [approvalBusy, setApprovalBusy] = useState(false);
+    const [images, setImages] = useState<string[]>([]);
+    const [agentSessionId, setAgentSessionId] = useState<string>("");
+    const imageInputRef = useRef<HTMLInputElement | null>(null);
     const abortRef = useRef<AbortController | null>(null);
+
+    useEffect(() => {
+        const key = "kimiko_agent_session_id";
+        let sid = localStorage.getItem(key);
+        if (!sid) {
+            sid = `agent-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+            localStorage.setItem(key, sid);
+        }
+        setAgentSessionId(sid);
+    }, []);
 
     const refreshApproval = useCallback(async () => {
         const res = await getPendingApproval();
@@ -89,10 +102,26 @@ export default function AgentPanel() {
         }
     };
 
+    const handleImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const files = Array.from(e.target.files ?? []).slice(0, 3 - images.length);
+        for (const file of files) {
+            const reader = new FileReader();
+            reader.onload = () => {
+                if (typeof reader.result === "string") {
+                    setImages((prev) => (prev.length < 3 ? [...prev, reader.result as string] : prev));
+                }
+            };
+            reader.readAsDataURL(file);
+        }
+        e.target.value = "";
+    };
+
     const run = useCallback(async (raw: string) => {
         const prompt = raw.trim();
         if (!prompt || loading) return;
 
+        const attached = images.length > 0 ? [...images] : undefined;
+        setImages([]);
         setLoading(true);
         setError(null);
         setLiveSteps([]);
@@ -137,7 +166,8 @@ export default function AgentPanel() {
                         setAnswer(ev.data);
                     }
                 },
-                controller.signal
+                controller.signal,
+                { sessionId: agentSessionId || undefined, images: attached }
             );
         } catch (e) {
             if (!controller.signal.aborted) {
@@ -148,7 +178,7 @@ export default function AgentPanel() {
             abortRef.current = null;
             void refreshApproval();
         }
-    }, [loading, refreshApproval]);
+    }, [loading, refreshApproval, images, agentSessionId]);
 
     const handleStop = () => abortRef.current?.abort();
     const hasOutput = liveSteps.length > 0 || answer !== null;
@@ -172,6 +202,23 @@ export default function AgentPanel() {
                         Goal / Objective
                     </label>
                     <div className="flex flex-col sm:flex-row gap-3">
+                        <input
+                            ref={imageInputRef}
+                            type="file"
+                            accept="image/*"
+                            multiple
+                            onChange={handleImageSelect}
+                            className="hidden"
+                        />
+                        <button
+                            type="button"
+                            onClick={() => imageInputRef.current?.click()}
+                            disabled={loading || images.length >= 3}
+                            title="Attach image"
+                            className="btn-secondary px-3 py-3 whitespace-nowrap"
+                        >
+                            🖼️ {images.length > 0 ? `(${images.length})` : ""}
+                        </button>
                         <input
                             id="agent-goal"
                             value={goal}

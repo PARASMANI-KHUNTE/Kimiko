@@ -427,12 +427,18 @@ export async function* streamChat(
     message: string,
     model: string = "qwen3.5:4b",
     sessionId: string = "web-session",
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    images?: string[]
 ): AsyncGenerator<string> {
     const resp = await fetch(`${API_BASE}/api/v1/chat/stream`, {
         method: "POST",
         headers: JSON_HEADERS,
-        body: JSON.stringify({ message, model, session_id: sessionId }),
+        body: JSON.stringify({
+            message,
+            model,
+            session_id: sessionId,
+            ...(images && images.length > 0 ? { images } : {}),
+        }),
         signal,
     });
 
@@ -508,12 +514,18 @@ export async function streamAgent(
     goal: string,
     maxSteps: number = 5,
     onEvent: (event: AgentStreamEvent) => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: { sessionId?: string; images?: string[] }
 ): Promise<void> {
     const resp = await fetch(`${API_BASE}/api/v1/agent/stream`, {
         method: "POST",
         headers: JSON_HEADERS,
-        body: JSON.stringify({ goal, max_steps: maxSteps }),
+        body: JSON.stringify({
+            goal,
+            max_steps: maxSteps,
+            ...(options?.sessionId ? { session_id: options.sessionId } : {}),
+            ...(options?.images && options.images.length > 0 ? { images: options.images } : {}),
+        }),
         signal,
     });
 
@@ -538,6 +550,28 @@ export async function streamAgent(
             if (obj.event === "done") return;
         }
     }
+}
+
+export async function transcribeAudio(audioBlob: Blob): Promise<string> {
+    const form = new FormData();
+    form.append("file", audioBlob, "recording.webm");
+    const resp = await fetchWithTimeout(`${API_BASE}/api/v1/audio/transcribe`, {
+        method: "POST",
+        body: form,
+    });
+    if (!resp.ok) throw new Error(await describeError(resp));
+    const data = await resp.json();
+    return typeof data?.text === "string" ? data.text : "";
+}
+
+export async function synthesizeSpeech(text: string): Promise<Blob> {
+    const resp = await fetchWithTimeout(`${API_BASE}/api/v1/audio/synthesize`, {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ text }),
+    });
+    if (!resp.ok) throw new Error(await describeError(resp));
+    return resp.blob();
 }
 
 export async function getPendingApproval(): Promise<{

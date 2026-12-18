@@ -6,6 +6,8 @@ import {
     getChatHistory,
     getModels,
     streamChat,
+    synthesizeSpeech,
+    transcribeAudio,
     type ChatMessage,
     type ModelEntry,
 } from "@/lib/api";
@@ -57,10 +59,17 @@ export default function ChatPage() {
     const [error, setError] = useState<string | null>(null);
     const [lastPrompt, setLastPrompt] = useState<string | null>(null);
     const [atBottom, setAtBottom] = useState(true);
+    const [images, setImages] = useState<string[]>([]);
+    const [recording, setRecording] = useState(false);
+    const [transcribing, setTranscribing] = useState(false);
+    const [speakingIdx, setSpeakingIdx] = useState<number | null>(null);
 
     const bottomRef = useRef<HTMLDivElement>(null);
     const scrollRef = useRef<HTMLDivElement>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
+    const imageInputRef = useRef<HTMLInputElement>(null);
+    const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+    const audioChunksRef = useRef<Blob[]>([]);
     const abortRef = useRef<AbortController | null>(null);
 
     // Load session, saved model, model catalog, and history on mount.
@@ -139,8 +148,81 @@ export default function ChatPage() {
         textareaRef.current?.focus();
     };
 
+    const handleImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const files = Array.from(e.target.files ?? []).slice(0, 3 - images.length);
+        for (const file of files) {
+            const reader = new FileReader();
+            reader.onload = () => {
+                if (typeof reader.result === "string") {
+                    setImages((prev) => (prev.length < 3 ? [...prev, reader.result as string] : prev));
+                }
+            };
+            reader.readAsDataURL(file);
+        }
+        e.target.value = "";
+    };
+
+    const toggleRecording = async () => {
+        if (recording) {
+            mediaRecorderRef.current?.stop();
+            setRecording(false);
+            return;
+        }
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            const recorder = new MediaRecorder(stream);
+            audioChunksRef.current = [];
+            recorder.ondataavailable = (ev) => {
+                if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+            };
+            recorder.onstop = async () => {
+                stream.getTracks().forEach((t) => t.stop());
+                const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
+                if (blob.size === 0) return;
+                setTranscribing(true);
+                try {
+                    const text = await transcribeAudio(blob);
+                    if (text.trim()) {
+                        setInput((prev) => (prev ? `${prev} ${text.trim()}` : text.trim()));
+                    }
+                } catch (err) {
+                    setError(err instanceof Error ? err.message : "Audio transcription failed.");
+                } finally {
+                    setTranscribing(false);
+                }
+            };
+            mediaRecorderRef.current = recorder;
+            recorder.start();
+            setRecording(true);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Microphone access unavailable.");
+        }
+    };
+
+    const handleSpeak = async (idx: number, text: string) => {
+        if (speakingIdx !== null || !text.trim()) return;
+        setSpeakingIdx(idx);
+        try {
+            const blob = await synthesizeSpeech(text.slice(0, 2000));
+            const url = URL.createObjectURL(blob);
+            const audio = new Audio(url);
+            audio.onended = () => {
+                URL.revokeObjectURL(url);
+                setSpeakingIdx(null);
+            };
+            audio.onerror = () => {
+                URL.revokeObjectURL(url);
+                setSpeakingIdx(null);
+            };
+            await audio.play();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Speech synthesis failed.");
+            setSpeakingIdx(null);
+        }
+    };
+
     const runStream = useCallback(
-        async (prompt: string, appendUser: boolean) => {
+        async (prompt: string, appendUser: boolean, attachedImages?: string[]) => {
             if (!prompt.trim()) return;
 
             setError(null);
@@ -170,7 +252,13 @@ export default function ChatPage() {
             let full = "";
 
             try {
-                for await (const chunk of streamChat(prompt, model, sessionId, controller.signal)) {
+                for await (const chunk of streamChat(
+                    prompt,
+                    model,
+                    sessionId,
+                    controller.signal,
+                    attachedImages
+                )) {
                     full += chunk;
                     setMessages((prev) => {
                         const next = [...prev];
@@ -210,8 +298,10 @@ export default function ChatPage() {
     const handleSend = () => {
         const msg = input.trim();
         if (!msg || loading) return;
+        const attached = images.length > 0 ? [...images] : undefined;
         setInput("");
-        runStream(msg, true);
+        setImages([]);
+        runStream(msg, true, attached);
     };
 
     const handleStop = () => {
@@ -350,6 +440,19 @@ export default function ChatPage() {
                                                         className="inline-block w-1.5 h-4 ml-0.5 align-middle bg-[var(--accent)] rounded-sm animate-pulse"
                                                     />
                                                 )}
+                                                {!isUser && !isStreaming && msg.content.trim() && (
+                                                    <div className="mt-2 flex justify-end">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleSpeak(i, msg.content)}
+                                                            disabled={speakingIdx !== null}
+                                                            className="text-[11px] text-[var(--text-muted)] hover:text-[var(--accent)] disabled:opacity-50"
+                                                            title="Read aloud"
+                                                        >
+                                                            {speakingIdx === i ? "🔊 Speaking…" : "🔈 Speak"}
+                                                        </button>
+                                                    </div>
+                                                )}
                                             </>
                                         ) : isStreaming ? (
                                             <TypingDots />
@@ -444,7 +547,57 @@ export default function ChatPage() {
                         <code className="font-mono">ollama pull {model}</code> to enable it.
                     </p>
                 )}
+                {images.length > 0 && (
+                    <div className="mb-2 flex flex-wrap gap-2">
+                        {images.map((src, i) => (
+                            <div key={i} className="relative inline-block">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                    src={src}
+                                    alt={`Attachment ${i + 1}`}
+                                    className="w-14 h-14 object-cover rounded-lg border border-[var(--border)]"
+                                />
+                                <button
+                                    type="button"
+                                    onClick={() => setImages((prev) => prev.filter((_, idx) => idx !== i))}
+                                    aria-label="Remove image"
+                                    className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[var(--bg-primary)] border border-[var(--border)] text-[10px] flex items-center justify-center"
+                                >
+                                    ✕
+                                </button>
+                            </div>
+                        ))}
+                    </div>
+                )}
                 <div className="flex items-end gap-2 sm:gap-3">
+                    <input
+                        ref={imageInputRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={handleImageSelect}
+                        className="hidden"
+                    />
+                    <button
+                        type="button"
+                        onClick={() => imageInputRef.current?.click()}
+                        disabled={loading || images.length >= 3}
+                        title="Attach image"
+                        className="btn-secondary min-h-[48px] px-3 self-end"
+                    >
+                        🖼️
+                    </button>
+                    <button
+                        type="button"
+                        onClick={toggleRecording}
+                        disabled={loading || transcribing}
+                        title={recording ? "Stop recording" : "Voice input"}
+                        className={`min-h-[48px] px-3 self-end ${
+                            recording ? "btn-danger" : "btn-secondary"
+                        }`}
+                    >
+                        {transcribing ? "…" : recording ? "⏹" : "🎤"}
+                    </button>
                     <label className="sr-only" htmlFor="chat-input">
                         Message Kimiko
                     </label>

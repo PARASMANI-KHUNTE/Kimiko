@@ -287,12 +287,19 @@ class RequestOrchestrator:
             r for r in retrieval_results if self._passes_dynamic_threshold(r, dynamic_threshold)
         ]
 
+        processed_images = (
+            [self.vision_engine.validate_and_preprocess(img) for img in request.images]
+            if request.images
+            else None
+        )
+
         prompt_data = self.context_builder.build(
             user_message=user_message,
             model=model,
             conversation_history=conversation_history[:-1],
             retrieval_results=retrieval_results,
             conversation_summary=conversation_summary,
+            images=processed_images,
         )
 
         try:
@@ -522,12 +529,19 @@ class RequestOrchestrator:
                 r for r in retrieval_results if self._passes_dynamic_threshold(r, dynamic_threshold)
             ]
 
+            processed_images = (
+                [self.vision_engine.validate_and_preprocess(img) for img in request.images]
+                if request.images
+                else None
+            )
+
             prompt_data = self.context_builder.build(
                 user_message=user_message,
                 model=model,
                 conversation_history=conversation_history[:-1],
                 retrieval_results=retrieval_results,
                 conversation_summary=conversation_summary,
+                images=processed_images,
             )
 
             if request.images:
