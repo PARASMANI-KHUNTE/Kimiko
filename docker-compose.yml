@@ -39,7 +39,28 @@ services:
         condition: service_healthy
       qdrant:
         condition: service_started
+      kimiko-migrate:
+        condition: service_completed_successfully
+      # ── Web Dashboard (Next.js) ──
+  kimiko-web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    container_name: kimiko-web
+    profiles: ["web"]
+    ports:
+      - "3000:3000"
+    environment:
+      - KIMIKO_API_URL=http://kimiko-api:8000
+      - KIMIKO_API_KEY=${KIMIKO_API_KEY:-}
+    depends_on:
+      kimiko-api:
+        condition: service_healthy
     networks:
+      - kimiko-net
+    restart: unless-stopped
+
+networks:
       - kimiko-net
     restart: unless-stopped
 
@@ -57,7 +78,26 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+      # ── Web Dashboard (Next.js) ──
+  kimiko-web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    container_name: kimiko-web
+    profiles: ["web"]
+    ports:
+      - "3000:3000"
+    environment:
+      - KIMIKO_API_URL=http://kimiko-api:8000
+      - KIMIKO_API_KEY=${KIMIKO_API_KEY:-}
+    depends_on:
+      kimiko-api:
+        condition: service_healthy
     networks:
+      - kimiko-net
+    restart: unless-stopped
+
+networks:
       - kimiko-net
     restart: unless-stopped
 
@@ -74,11 +114,30 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U kimiko -d kimiko" ]
+      test: [ "CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-kimiko} -d kimiko" ]
       interval: 10s
       timeout: 5s
       retries: 5
+      # ── Web Dashboard (Next.js) ──
+  kimiko-web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    container_name: kimiko-web
+    profiles: ["web"]
+    ports:
+      - "3000:3000"
+    environment:
+      - KIMIKO_API_URL=http://kimiko-api:8000
+      - KIMIKO_API_KEY=${KIMIKO_API_KEY:-}
+    depends_on:
+      kimiko-api:
+        condition: service_healthy
     networks:
+      - kimiko-net
+    restart: unless-stopped
+
+networks:
       - kimiko-net
     restart: unless-stopped
 
@@ -93,7 +152,26 @@ services:
       - qdrant-data:/qdrant/storage
     environment:
       QDRANT__SERVICE__GRPC_PORT: 6334
+      # ── Web Dashboard (Next.js) ──
+  kimiko-web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    container_name: kimiko-web
+    profiles: ["web"]
+    ports:
+      - "3000:3000"
+    environment:
+      - KIMIKO_API_URL=http://kimiko-api:8000
+      - KIMIKO_API_KEY=${KIMIKO_API_KEY:-}
+    depends_on:
+      kimiko-api:
+        condition: service_healthy
     networks:
+      - kimiko-net
+    restart: unless-stopped
+
+networks:
       - kimiko-net
     restart: unless-stopped
 
@@ -118,9 +196,48 @@ services:
             - driver: nvidia
               count: all
               capabilities: [ gpu ]
+      # ── Web Dashboard (Next.js) ──
+  kimiko-web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    container_name: kimiko-web
+    profiles: ["web"]
+    ports:
+      - "3000:3000"
+    environment:
+      - KIMIKO_API_URL=http://kimiko-api:8000
+      - KIMIKO_API_KEY=${KIMIKO_API_KEY:-}
+    depends_on:
+      kimiko-api:
+        condition: service_healthy
     networks:
       - kimiko-net
     restart: unless-stopped
+
+networks:
+      - kimiko-net
+    restart: unless-stopped
+
+  # ── Database Migrations ──
+  kimiko-migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: kimiko-migrate
+    command: python -m alembic upgrade head
+    environment:
+      - KIMIKO_ENV=${KIMIKO_ENV:-development}
+      - KIMIKO_DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/kimiko
+      - KIMIKO_API_SECRET_KEY=${KIMIKO_API_SECRET_KEY}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    networks:
+      - kimiko-net
+    restart: "no"
 
   # ── Celery Worker ──
   kimiko-worker:
@@ -131,7 +248,7 @@ services:
     command: >
       python -m celery -A kimiko.workers worker --loglevel=info --concurrency=2
     environment:
-      - KIMIKO_ENV=development
+      - KIMIKO_ENV=${KIMIKO_ENV:-development}
       - KIMIKO_REDIS_URL=redis://redis:6379/0
       - KIMIKO_CELERY_BROKER_URL=redis://redis:6379/1
       - KIMIKO_DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/kimiko
@@ -139,6 +256,7 @@ services:
       - KIMIKO_OLLAMA_BASE_URL=${KIMIKO_DOCKER_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       - KIMIKO_DEFAULT_MODEL=${KIMIKO_DEFAULT_MODEL:-qwen3.5:4b}
       - KIMIKO_EMBEDDING_MODEL=${KIMIKO_EMBEDDING_MODEL:-embeddinggemma-2:270m}
+      - KIMIKO_API_SECRET_KEY=${KIMIKO_API_SECRET_KEY}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -146,10 +264,52 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
+      qdrant:
+        condition: service_started
+      kimiko-migrate:
+        condition: service_completed_successfully
     # The image healthcheck probes the HTTP API, which a Celery worker does not
     # serve. Without this the worker reports "unhealthy" forever.
     healthcheck:
       disable: true
+      # ── Web Dashboard (Next.js) ──
+  kimiko-web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    container_name: kimiko-web
+    profiles: ["web"]
+    ports:
+      - "3000:3000"
+    environment:
+      - KIMIKO_API_URL=http://kimiko-api:8000
+      - KIMIKO_API_KEY=${KIMIKO_API_KEY:-}
+    depends_on:
+      kimiko-api:
+        condition: service_healthy
+    networks:
+      - kimiko-net
+    restart: unless-stopped
+
+networks:
+      - kimiko-net
+    restart: unless-stopped
+
+  # ── Web Dashboard (Next.js) ──
+  kimiko-web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    container_name: kimiko-web
+    profiles: ["web"]
+    ports:
+      - "3000:3000"
+    environment:
+      - KIMIKO_API_URL=http://kimiko-api:8000
+      - KIMIKO_API_KEY=${KIMIKO_API_KEY:-}
+    depends_on:
+      kimiko-api:
+        condition: service_healthy
     networks:
       - kimiko-net
     restart: unless-stopped
