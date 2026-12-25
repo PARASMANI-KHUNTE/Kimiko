@@ -1,8 +1,8 @@
 # ============================================================
 # Kimiko AI — Docker Compose (Local Development)
 # ============================================================
-# Services: API, Redis, PostgreSQL, Qdrant, Ollama
-# GPU passthrough configured for NVIDIA (Fix #9 review round 2)
+# Services: API, Redis, PostgreSQL, Qdrant, Ollama, Worker, Web
+# GPU passthrough configured for NVIDIA
 # ============================================================
 
 services:
@@ -20,14 +20,14 @@ services:
       - KIMIKO_DEBUG_PROMPT=true
       - KIMIKO_REDIS_URL=redis://redis:6379/0
       - KIMIKO_CELERY_BROKER_URL=redis://redis:6379/1
-      - KIMIKO_DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/kimiko
+      - KIMIKO_DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-kimiko}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/kimiko
       - KIMIKO_QDRANT_URL=http://qdrant:6333
       # Call the Ollama instance running on the host, not the opt-in container.
       # Override with KIMIKO_DOCKER_OLLAMA_BASE_URL when Ollama lives elsewhere.
       - KIMIKO_OLLAMA_BASE_URL=${KIMIKO_DOCKER_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       - KIMIKO_DEFAULT_MODEL=${KIMIKO_DEFAULT_MODEL:-qwen3.5:4b}
       - KIMIKO_EMBEDDING_MODEL=${KIMIKO_EMBEDDING_MODEL:-embeddinggemma-2:270m}
-      - KIMIKO_API_SECRET_KEY=${KIMIKO_API_SECRET_KEY}
+      - KIMIKO_API_SECRET_KEY=${KIMIKO_API_SECRET_KEY:-}
     # host.docker.internal is automatic on Docker Desktop; this also covers
     # Linux hosts where it must be mapped explicitly.
     extra_hosts:
@@ -41,26 +41,7 @@ services:
         condition: service_started
       kimiko-migrate:
         condition: service_completed_successfully
-      # ── Web Dashboard (Next.js) ──
-  kimiko-web:
-    build:
-      context: ./web
-      dockerfile: Dockerfile
-    container_name: kimiko-web
-    profiles: ["web"]
-    ports:
-      - "3000:3000"
-    environment:
-      - KIMIKO_API_URL=http://kimiko-api:8000
-      - KIMIKO_API_KEY=${KIMIKO_API_KEY:-}
-    depends_on:
-      kimiko-api:
-        condition: service_healthy
     networks:
-      - kimiko-net
-    restart: unless-stopped
-
-networks:
       - kimiko-net
     restart: unless-stopped
 
@@ -74,30 +55,11 @@ networks:
       - redis-data:/data
     command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
     healthcheck:
-      test: [ "CMD", "redis-cli", "ping" ]
+      test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
-      # ── Web Dashboard (Next.js) ──
-  kimiko-web:
-    build:
-      context: ./web
-      dockerfile: Dockerfile
-    container_name: kimiko-web
-    profiles: ["web"]
-    ports:
-      - "3000:3000"
-    environment:
-      - KIMIKO_API_URL=http://kimiko-api:8000
-      - KIMIKO_API_KEY=${KIMIKO_API_KEY:-}
-    depends_on:
-      kimiko-api:
-        condition: service_healthy
     networks:
-      - kimiko-net
-    restart: unless-stopped
-
-networks:
       - kimiko-net
     restart: unless-stopped
 
@@ -109,35 +71,16 @@ networks:
       - "5432:5432"
     environment:
       POSTGRES_DB: kimiko
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_USER: ${POSTGRES_USER:-kimiko}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-kimiko} -d kimiko" ]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-kimiko} -d kimiko"]
       interval: 10s
       timeout: 5s
       retries: 5
-      # ── Web Dashboard (Next.js) ──
-  kimiko-web:
-    build:
-      context: ./web
-      dockerfile: Dockerfile
-    container_name: kimiko-web
-    profiles: ["web"]
-    ports:
-      - "3000:3000"
-    environment:
-      - KIMIKO_API_URL=http://kimiko-api:8000
-      - KIMIKO_API_KEY=${KIMIKO_API_KEY:-}
-    depends_on:
-      kimiko-api:
-        condition: service_healthy
     networks:
-      - kimiko-net
-    restart: unless-stopped
-
-networks:
       - kimiko-net
     restart: unless-stopped
 
@@ -152,26 +95,7 @@ networks:
       - qdrant-data:/qdrant/storage
     environment:
       QDRANT__SERVICE__GRPC_PORT: 6334
-      # ── Web Dashboard (Next.js) ──
-  kimiko-web:
-    build:
-      context: ./web
-      dockerfile: Dockerfile
-    container_name: kimiko-web
-    profiles: ["web"]
-    ports:
-      - "3000:3000"
-    environment:
-      - KIMIKO_API_URL=http://kimiko-api:8000
-      - KIMIKO_API_KEY=${KIMIKO_API_KEY:-}
-    depends_on:
-      kimiko-api:
-        condition: service_healthy
     networks:
-      - kimiko-net
-    restart: unless-stopped
-
-networks:
       - kimiko-net
     restart: unless-stopped
 
@@ -188,34 +112,14 @@ networks:
       - "11434:11434"
     volumes:
       - ollama-data:/root/.ollama
-    # GPU passthrough for NVIDIA (Fix #9 review round 2)
     deploy:
       resources:
         reservations:
           devices:
             - driver: nvidia
               count: all
-              capabilities: [ gpu ]
-      # ── Web Dashboard (Next.js) ──
-  kimiko-web:
-    build:
-      context: ./web
-      dockerfile: Dockerfile
-    container_name: kimiko-web
-    profiles: ["web"]
-    ports:
-      - "3000:3000"
-    environment:
-      - KIMIKO_API_URL=http://kimiko-api:8000
-      - KIMIKO_API_KEY=${KIMIKO_API_KEY:-}
-    depends_on:
-      kimiko-api:
-        condition: service_healthy
+              capabilities: [gpu]
     networks:
-      - kimiko-net
-    restart: unless-stopped
-
-networks:
       - kimiko-net
     restart: unless-stopped
 
@@ -228,8 +132,8 @@ networks:
     command: python -m alembic upgrade head
     environment:
       - KIMIKO_ENV=${KIMIKO_ENV:-development}
-      - KIMIKO_DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/kimiko
-      - KIMIKO_API_SECRET_KEY=${KIMIKO_API_SECRET_KEY}
+      - KIMIKO_DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-kimiko}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/kimiko
+      - KIMIKO_API_SECRET_KEY=${KIMIKO_API_SECRET_KEY:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -251,12 +155,12 @@ networks:
       - KIMIKO_ENV=${KIMIKO_ENV:-development}
       - KIMIKO_REDIS_URL=redis://redis:6379/0
       - KIMIKO_CELERY_BROKER_URL=redis://redis:6379/1
-      - KIMIKO_DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/kimiko
+      - KIMIKO_DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-kimiko}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/kimiko
       - KIMIKO_QDRANT_URL=http://qdrant:6333
       - KIMIKO_OLLAMA_BASE_URL=${KIMIKO_DOCKER_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       - KIMIKO_DEFAULT_MODEL=${KIMIKO_DEFAULT_MODEL:-qwen3.5:4b}
       - KIMIKO_EMBEDDING_MODEL=${KIMIKO_EMBEDDING_MODEL:-embeddinggemma-2:270m}
-      - KIMIKO_API_SECRET_KEY=${KIMIKO_API_SECRET_KEY}
+      - KIMIKO_API_SECRET_KEY=${KIMIKO_API_SECRET_KEY:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -272,26 +176,7 @@ networks:
     # serve. Without this the worker reports "unhealthy" forever.
     healthcheck:
       disable: true
-      # ── Web Dashboard (Next.js) ──
-  kimiko-web:
-    build:
-      context: ./web
-      dockerfile: Dockerfile
-    container_name: kimiko-web
-    profiles: ["web"]
-    ports:
-      - "3000:3000"
-    environment:
-      - KIMIKO_API_URL=http://kimiko-api:8000
-      - KIMIKO_API_KEY=${KIMIKO_API_KEY:-}
-    depends_on:
-      kimiko-api:
-        condition: service_healthy
     networks:
-      - kimiko-net
-    restart: unless-stopped
-
-networks:
       - kimiko-net
     restart: unless-stopped
 
