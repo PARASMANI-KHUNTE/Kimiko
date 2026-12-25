@@ -9,7 +9,7 @@ services:
   # ── Kimiko API ──
   kimiko-api:
     build:
-      context: .
+      context: ./backend
       dockerfile: Dockerfile
     container_name: kimiko-api
     ports:
@@ -126,7 +126,7 @@ services:
   # ── Database Migrations ──
   kimiko-migrate:
     build:
-      context: .
+      context: ./backend
       dockerfile: Dockerfile
     container_name: kimiko-migrate
     command: python -m alembic upgrade head
@@ -146,7 +146,7 @@ services:
   # ── Celery Worker ──
   kimiko-worker:
     build:
-      context: .
+      context: ./backend
       dockerfile: Dockerfile
     container_name: kimiko-worker
     command: >
@@ -183,7 +183,7 @@ services:
   # ── Web Dashboard (Next.js) ──
   kimiko-web:
     build:
-      context: ./web
+      context: ./frontend
       dockerfile: Dockerfile
     container_name: kimiko-web
     profiles: ["web"]

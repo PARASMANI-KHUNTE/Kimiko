@@ -4,17 +4,19 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend"
+FRONTEND = ROOT / "frontend"
 
 
 def test_dockerfile_healthcheck_and_tesseract():
-    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    dockerfile = (BACKEND / "Dockerfile").read_text(encoding="utf-8")
     assert "raise_for_status()" in dockerfile
     assert "tesseract-ocr" in dockerfile
 
 
 def test_web_dockerfile_non_root_and_healthcheck():
-    web_dockerfile = (ROOT / "web" / "Dockerfile").read_text(encoding="utf-8")
+    web_dockerfile = (FRONTEND / "Dockerfile").read_text(encoding="utf-8")
     assert "USER kimiko" in web_dockerfile
     assert "HEALTHCHECK" in web_dockerfile
 

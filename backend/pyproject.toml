@@ -6,7 +6,6 @@ build-backend = "hatchling.build"
 name = "kimiko"
 version = "0.1.0"
 description = "Kimiko AI — Intelligent AI middleware platform"
-readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 
