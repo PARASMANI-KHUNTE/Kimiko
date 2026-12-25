@@ -34,6 +34,11 @@ class ModelScheduler:
 
     async def _configure_keep_alive(self, model_name: str, keep_alive: str) -> None:
         """Validate model existence and apply keep_alive without generating tokens."""
+        from kimiko.services.provider_registry import get_provider_registry
+
+        if get_provider_registry().get_active_config().type != "ollama":
+            return
+
         async with httpx.AsyncClient(base_url=self.base_url, timeout=10.0) as client:
             try:
                 resp = await client.get("/api/tags", timeout=5.0)

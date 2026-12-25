@@ -1,11 +1,11 @@
-"""Providers endpoint — list, configure, test, and switch AI providers at runtime."""
+"""Providers endpoint — list, configure, delete, test, and switch AI providers at runtime."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Path, status
+from pydantic import BaseModel, Field, ValidationError
 
 from kimiko.api.middleware.auth import require_admin, verify_api_key
 from kimiko.api.middleware.rate_limit import rate_limit_middleware
@@ -21,6 +21,11 @@ router = APIRouter(
     dependencies=[Depends(rate_limit_middleware)],
 )
 
+ProviderIdPath = Annotated[
+    str,
+    Path(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$"),
+]
+
 
 class ProviderUpsertRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
@@ -28,6 +33,7 @@ class ProviderUpsertRequest(BaseModel):
     base_url: str = Field(..., min_length=1)
     default_model: str = Field(..., min_length=1)
     api_key: str | None = None
+    clear_api_key: bool = False
     enabled: bool = True
 
 
@@ -50,14 +56,45 @@ async def list_providers(
 
 @router.put("/{provider_id}")
 async def upsert_provider(
-    provider_id: str,
+    provider_id: ProviderIdPath,
     body: ProviderUpsertRequest,
     _auth: dict = Depends(require_admin),
 ) -> dict[str, Any]:
     """Add or update an AI provider configuration (admin only)."""
     registry = get_provider_registry()
-    cfg = ProviderConfig(id=provider_id, **body.model_dump())
-    return registry.upsert_provider(cfg)
+    payload = body.model_dump(exclude={"clear_api_key"})
+    try:
+        cfg = ProviderConfig(id=provider_id, **payload)
+        return registry.upsert_provider(cfg, clear_api_key=body.clear_api_key)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.errors(),
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+
+
+@router.delete("/{provider_id}")
+async def delete_provider(
+    provider_id: ProviderIdPath,
+    _auth: dict = Depends(require_admin),
+) -> dict[str, Any]:
+    """Delete a custom AI provider configuration (admin only)."""
+    registry = get_provider_registry()
+    try:
+        registry.delete_provider(provider_id)
+        return {"deleted": provider_id}
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
 
 
 @router.post("/active")
@@ -81,7 +118,7 @@ async def switch_active_provider(
 
 @router.post("/{provider_id}/test")
 async def test_provider(
-    provider_id: str,
+    provider_id: ProviderIdPath,
     _auth: dict = Depends(require_admin),
 ) -> dict[str, Any]:
     """Test connectivity and latency for a configured AI provider."""

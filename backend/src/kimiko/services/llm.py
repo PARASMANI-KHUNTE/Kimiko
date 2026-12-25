@@ -348,16 +348,127 @@ class OllamaService(BaseLLMService):
             return False
 
 
+class DynamicLLMService(BaseLLMService):
+    """Routes LLM calls to the active provider in ProviderRegistry.
+
+    Delegates directly to ``OllamaService`` when ``ollama`` is active so all
+    Ollama-specific caching, warm-model tracking, and retries remain unchanged.
+    """
+
+    def __init__(self, ollama: OllamaService) -> None:
+        self._ollama = ollama
+
+    @property
+    def _client(self) -> httpx.AsyncClient:
+        return self._ollama._client
+
+    def _active_cfg(self):
+        from kimiko.services.provider_registry import get_provider_registry
+
+        registry = get_provider_registry()
+        return registry, registry.get_active_config()
+
+    async def generate(
+        self,
+        model: str,
+        prompt: str,
+        *,
+        system: str | None = None,
+        images: list[str] | None = None,
+        temperature: float = 0.3,
+        max_tokens: int | None = None,
+        stop: list[str] | None = None,
+    ) -> dict[str, Any]:
+        registry, cfg = self._active_cfg()
+        if cfg.type == "ollama":
+            return await self._ollama.generate(
+                model,
+                prompt,
+                system=system,
+                images=images,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                stop=stop,
+            )
+        return await registry.generate_remote(
+            model,
+            prompt,
+            system=system,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stop=stop,
+        )
+
+    async def stream(
+        self,
+        model: str,
+        prompt: str,
+        *,
+        system: str | None = None,
+        images: list[str] | None = None,
+        temperature: float = 0.3,
+        max_tokens: int | None = None,
+    ) -> AsyncGenerator[str, None]:
+        registry, cfg = self._active_cfg()
+        if cfg.type == "ollama":
+            async for token in self._ollama.stream(
+                model,
+                prompt,
+                system=system,
+                images=images,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            ):
+                yield token
+            return
+        async for token in registry.stream_remote(
+            model,
+            prompt,
+            system=system,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        ):
+            yield token
+
+    async def list_models(self, *, force: bool = False) -> list[dict[str, Any]]:
+        registry, cfg = self._active_cfg()
+        if cfg.type == "ollama":
+            return await self._ollama.list_models(force=force)
+        return await registry.list_remote_models(cfg)
+
+    async def model_info(self, model: str) -> dict[str, Any]:
+        registry, cfg = self._active_cfg()
+        if cfg.type == "ollama":
+            return await self._ollama.model_info(model)
+        return {"name": registry.resolve_model(model), "provider": cfg.id, "type": cfg.type}
+
+    def is_model_loaded(self, model: str) -> bool:
+        _, cfg = self._active_cfg()
+        if cfg.type == "ollama":
+            return self._ollama.is_model_loaded(model)
+        return True
+
+    async def health_check(self) -> bool:
+        registry, cfg = self._active_cfg()
+        if cfg.type == "ollama":
+            return await self._ollama.health_check()
+        res = await registry.test_provider(cfg.id)
+        return bool(res.get("ok"))
+
+    async def close(self) -> None:
+        await self._ollama.close()
+
+
 # ── Singleton ──
 
-_llm_service: OllamaService | None = None
+_llm_service: BaseLLMService | None = None
 
 
-def init_llm_service(base_url: str | None = None) -> OllamaService:
+def init_llm_service(base_url: str | None = None) -> BaseLLMService:
     """Initialize the LLM service singleton (idempotent)."""
     global _llm_service
     if _llm_service is None:
-        _llm_service = OllamaService(base_url=base_url)
+        _llm_service = DynamicLLMService(OllamaService(base_url=base_url))
     return _llm_service
 
 
@@ -369,7 +480,7 @@ async def close_llm_service() -> None:
         _llm_service = None
 
 
-def get_llm_service() -> OllamaService:
+def get_llm_service() -> BaseLLMService:
     """Get the LLM service instance."""
     if _llm_service is None:
         raise RuntimeError("LLM service not initialized. Call init_llm_service() first.")
