@@ -4,14 +4,20 @@ from __future__ import annotations
 
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 
 from kimiko.api.middleware.auth import verify_api_key
+from kimiko.api.middleware.rate_limit import rate_limit_middleware
 from kimiko.core.model_router import AVAILABLE_MODELS
 from kimiko.models.schemas import ModelInfo, ModelListResponse
-from kimiko.services.llm import ModelNotAvailableError, get_llm_service
+from kimiko.services.llm import LLMServiceError, ModelNotAvailableError, get_llm_service
 
-router = APIRouter(prefix="/models", tags=["models"])
+router = APIRouter(
+    prefix="/models",
+    tags=["models"],
+    dependencies=[Depends(rate_limit_middleware)],
+)
 
 
 @router.get("", response_model=ModelListResponse)
@@ -19,8 +25,13 @@ async def list_models(
     _auth: dict = Depends(verify_api_key),
 ) -> ModelListResponse:
     """List all available models from the LLM runtime."""
-    llm = get_llm_service()
-    models = await llm.list_models()
+    try:
+        llm = get_llm_service()
+        models = await llm.list_models()
+    except (LLMServiceError, httpx.HTTPError) as exc:
+        raise HTTPException(
+            status_code=503, detail=f"LLM runtime unavailable: {exc}"
+        ) from exc
 
     return ModelListResponse(
         models=[
@@ -71,6 +82,10 @@ async def get_model_info(
         return info
     except ModelNotAvailableError:
         raise HTTPException(status_code=404, detail=f"Model '{model_name}' not found")
+    except (LLMServiceError, httpx.HTTPError) as exc:
+        raise HTTPException(
+            status_code=503, detail=f"LLM runtime unavailable: {exc}"
+        ) from exc
 
 
 def _format_size(size_bytes: int) -> str:

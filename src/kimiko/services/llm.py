@@ -7,6 +7,7 @@ Uses tenacity for circuit breaker / retry (Fix #5 from review round 2).
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterator
@@ -237,8 +238,11 @@ class OllamaService(BaseLLMService):
                 async for line in resp.aiter_lines():
                     if not line:
                         continue
-                    import json
-                    chunk = json.loads(line)
+                    try:
+                        chunk = json.loads(line)
+                    except json.JSONDecodeError:
+                        logger.warning("ollama_stream_invalid_json", line=line[:120])
+                        continue
                     if chunk.get("done"):
                         return
                     token = chunk.get("response", "")

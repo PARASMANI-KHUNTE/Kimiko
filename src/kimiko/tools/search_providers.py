@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from abc import ABC, abstractmethod
 from typing import Any
 
@@ -35,8 +36,11 @@ class DuckDuckGoProvider(SearchProvider):
 
         try:
             logger.info("ddg_search_start", query=query, max_results=max_results)
-            with DDGS() as ddgs:
-                results = list(ddgs.text(query, max_results=max_results))
+            def _run_ddgs() -> list[dict[str, Any]]:
+                with DDGS() as ddgs:
+                    return list(ddgs.text(query, max_results=max_results))
+
+            results = await asyncio.to_thread(_run_ddgs)
 
             formatted = []
             for r in results:

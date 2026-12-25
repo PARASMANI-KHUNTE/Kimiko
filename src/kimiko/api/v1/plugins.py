@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -9,9 +10,14 @@ from pydantic import BaseModel
 
 from kimiko.api.deps import get_orchestrator
 from kimiko.api.middleware.auth import require_admin, verify_api_key
+from kimiko.api.middleware.rate_limit import rate_limit_middleware
 from kimiko.core.orchestrator import RequestOrchestrator
 
-router = APIRouter(prefix="/plugins", tags=["plugins"])
+router = APIRouter(
+    prefix="/plugins",
+    tags=["plugins"],
+    dependencies=[Depends(rate_limit_middleware)],
+)
 
 
 class PluginToggleRequest(BaseModel):
@@ -35,7 +41,7 @@ async def reload_plugins(
     _auth: dict = Depends(require_admin),
 ) -> dict[str, Any]:
     """Hot-reload all plugins from disk while preserving enabled/disabled state."""
-    plugins = orchestrator.plugin_manager.reload_plugins()
+    plugins = await asyncio.to_thread(orchestrator.plugin_manager.reload_plugins)
     return {"status": "reloaded", "plugins": plugins, "count": len(plugins)}
 
 
@@ -48,7 +54,9 @@ async def toggle_plugin(
 ) -> dict[str, Any]:
     """Enable or disable a plugin at runtime."""
     enabled = body.enabled if body is not None else None
-    updated = orchestrator.plugin_manager.toggle_plugin(name, enabled=enabled)
+    updated = await asyncio.to_thread(
+        orchestrator.plugin_manager.toggle_plugin, name, enabled=enabled
+    )
     if updated is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

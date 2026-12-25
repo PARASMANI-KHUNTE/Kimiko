@@ -24,12 +24,13 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 async def get_chat_history(
     session_id: str,
     auth: dict = Depends(verify_api_key),
+    _rate: None = Depends(rate_limit_middleware),
 ) -> dict[str, Any]:
     """Return the conversation history for a given session (from Redis short-term memory)."""
     stm = ShortTermMemory()
     if auth.get("role") == "user":
         owner = await stm.get_session_owner(session_id)
-        if owner and owner != authorize_user_id(auth):
+        if owner is None or owner != authorize_user_id(auth):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Cannot access another user's session history",
