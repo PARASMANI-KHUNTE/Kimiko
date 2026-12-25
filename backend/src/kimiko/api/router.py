@@ -8,7 +8,7 @@ from sqlalchemy import text
 from starlette.responses import Response
 
 from kimiko import __version__
-from kimiko.api.v1 import agent, audio, chat, documents, memory, models, plugins, providers
+from kimiko.api.v1 import agent, audio, chat, documents, mcp, memory, models, plugins, providers
 from kimiko.memory.short_term import ShortTermMemory
 from kimiko.models.schemas import HealthResponse
 
@@ -22,6 +22,7 @@ v1_router.include_router(documents.router)
 v1_router.include_router(audio.router)
 v1_router.include_router(plugins.router)
 v1_router.include_router(providers.router)
+v1_router.include_router(mcp.router)
 
 # ── Root Router ──
 root_router = APIRouter()
