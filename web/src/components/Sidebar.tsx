@@ -16,6 +16,7 @@ const navItems: NavItem[] = [
     { href: "/agent", icon: "🤖", label: "Agent" },
     { href: "/memory", icon: "🧠", label: "Memory" },
     { href: "/plugins", icon: "🔌", label: "Plugins" },
+    { href: "/providers", icon: "⚡", label: "Providers" },
     { href: "/metrics", icon: "📊", label: "Metrics" },
 ];
 
