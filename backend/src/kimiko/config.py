@@ -95,6 +95,8 @@ class Settings(BaseSettings):
     os_model: str = "qwen3.5:4b"  # Multimodal default; override in .env if needed
     os_screenshot_quality: int = 70
     os_screenshot_width: int = 1024
+    os_enable_powershell: bool = False
+    os_powershell_timeout: int = 300
 
     @field_validator("auto_create_schema")
     @classmethod

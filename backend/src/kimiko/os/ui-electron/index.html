@@ -749,12 +749,73 @@
 
         // ── Approval Logic ──
         let currentActionToken = null;
+        let currentPayloadHash = null;
         let approvalInFlight = false;
         const approveBtn = document.getElementById('approve-btn');
         const denyBtn = document.getElementById('deny-btn');
 
         function renderPendingActionText(container, pending) {
             container.textContent = '';
+            if (pending.type === 'powershell') {
+                const header = document.createElement('div');
+                header.style.cssText = 'display:flex; align-items:center; gap:8px; flex-wrap:wrap;';
+                const title = document.createElement('strong');
+                title.textContent = `PowerShell script (${pending.id || ''})`;
+                header.appendChild(title);
+
+                const badge = document.createElement('span');
+                const isHigh = pending.risk_level !== 'low';
+                badge.textContent = isHigh ? 'HIGH RISK' : 'LOW RISK';
+                badge.style.cssText = `font-size:10px; font-weight:700; padding:2px 6px; border-radius:4px; background:${isHigh ? '#dc2626' : '#16a34a'}; color:#fff;`;
+                header.appendChild(badge);
+                container.appendChild(header);
+
+                if (pending.suspicious_unicode) {
+                    const warn = document.createElement('div');
+                    warn.textContent = '⚠ Warning: Invisible or bidirectional Unicode characters detected and escaped as [U+XXXX].';
+                    warn.style.cssText = 'margin-top:6px; color:#f59e0b; font-size:11px; font-weight:600;';
+                    container.appendChild(warn);
+                }
+
+                const reasonLabel = document.createElement('div');
+                reasonLabel.textContent = `Reason — ${pending.reason_label || 'Model-written (untrusted — not evidence of safety)'}:`;
+                reasonLabel.style.cssText = 'margin-top:8px; font-size:11px; color:#f59e0b;';
+                container.appendChild(reasonLabel);
+
+                const reasonText = document.createElement('div');
+                reasonText.textContent = pending.reason_display || pending.reason || '(none)';
+                reasonText.style.cssText = 'font-size:11px; opacity:0.85; margin-top:2px;';
+                container.appendChild(reasonText);
+
+                const meta = document.createElement('div');
+                meta.textContent = `mode: ${pending.mode || 'background'} | timeout: ${pending.timeout || 120}s | cwd: ${pending.cwd || '(default)'}`;
+                meta.style.cssText = 'margin-top:6px; font-size:11px; opacity:0.75; font-family:monospace;';
+                container.appendChild(meta);
+
+                const scriptEl = document.createElement('pre');
+                scriptEl.style.cssText = 'margin-top:8px; max-height:180px; overflow:auto; background:rgba(0,0,0,0.45); padding:8px; border-radius:4px; font-size:11px; white-space:pre-wrap; word-break:break-all;';
+                scriptEl.textContent = pending.script_display || pending.script || '';
+                container.appendChild(scriptEl);
+
+                if (Array.isArray(pending.referenced_files) && pending.referenced_files.length > 0) {
+                    for (const ref of pending.referenced_files) {
+                        const refHeader = document.createElement('div');
+                        refHeader.textContent = `Referenced script: ${ref.path} (sha256: ${(ref.sha256 || '').slice(0, 12)}…)`;
+                        refHeader.style.cssText = 'margin-top:8px; font-size:11px; font-weight:600; color:#fbbf24;';
+                        container.appendChild(refHeader);
+
+                        const refPre = document.createElement('pre');
+                        refPre.style.cssText = 'margin-top:4px; max-height:120px; overflow:auto; background:rgba(0,0,0,0.35); padding:6px; border-radius:4px; font-size:10px; white-space:pre-wrap; word-break:break-all;';
+                        refPre.textContent = ref.exists ? (ref.content_preview || '') : '[FILE MISSING]';
+                        container.appendChild(refPre);
+                    }
+                }
+                const hashEl = document.createElement('div');
+                hashEl.textContent = `payload_hash: ${(pending.payload_hash || '').slice(0, 16)}… | No "remember approval" allowed.`;
+                hashEl.style.cssText = 'margin-top:6px; font-size:10px; opacity:0.65; font-family:monospace;';
+                container.appendChild(hashEl);
+                return;
+            }
             let label = 'Action requested: ';
             let detail = pending.type || 'unknown';
             let extra = '';
@@ -803,12 +864,14 @@
                     const overlay = document.getElementById('approval-overlay');
                     if (data.pending) {
                         currentActionToken = data.pending.confirm_token;
+                        currentPayloadHash = data.pending.payload_hash || null;
                         renderPendingActionText(document.getElementById('approval-text'), data.pending);
                         approveBtn.disabled = false;
                         denyBtn.disabled = false;
                         overlay.style.display = 'flex';
                     } else {
                         currentActionToken = null;
+                        currentPayloadHash = null;
                         overlay.style.display = 'none';
                     }
                 })
@@ -822,13 +885,18 @@
             approvalInFlight = true;
             approveBtn.disabled = true;
             denyBtn.disabled = true;
+            const bodyPayload = { confirm_token: currentActionToken };
+            if (currentPayloadHash) {
+                bodyPayload.payload_hash = currentPayloadHash;
+            }
             bridgeFetch(endpoint, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ confirm_token: currentActionToken })
+                body: JSON.stringify(bodyPayload)
             })
                 .then(() => {
                     currentActionToken = null;
+                    currentPayloadHash = null;
                     document.getElementById('approval-overlay').style.display = 'none';
                 })
                 .finally(() => {
