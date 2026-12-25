@@ -218,6 +218,8 @@ async def test_invalid_action_input_json_surfaces_parse_error_observation(monkey
 
 
 def test_tool_executor_is_path_safe_normalizes_case(tmp_path):
+    import os
+
     from kimiko.tools.executor import ToolExecutor
 
     allowed_dir = tmp_path / "AllowedDir"
@@ -226,5 +228,10 @@ def test_tool_executor_is_path_safe_normalizes_case(tmp_path):
     target.write_text("ok", encoding="utf-8")
 
     executor = ToolExecutor(allowed_paths=[str(allowed_dir)])
-    assert executor.is_path_safe(str(target).lower()) is True
-    assert executor.is_path_safe(str(target).upper()) is True
+    assert executor.is_path_safe(str(target)) is True
+    assert executor.is_path_safe(os.path.normcase(str(target))) is True
+    if os.name == "nt":
+        assert executor.is_path_safe(str(target).lower()) is True
+        assert executor.is_path_safe(str(target).upper()) is True
+    else:
+        assert executor.is_path_safe(str(target).lower()) is False

@@ -108,7 +108,7 @@ class AgentEngine:
         if has_images:
             # Prefer a dedicated vision model when configured; the default
             # Qwen 3.5 model is multimodal, so this usually resolves to it.
-            model_name = getattr(settings, "os_vision_model", settings.default_model)
+            model_name = getattr(settings, "os_model", settings.default_model)
 
         try:
             system_content = REACT_SYSTEM_PROMPT.format(tools_description=tools_description)

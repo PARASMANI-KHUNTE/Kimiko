@@ -167,7 +167,7 @@ export default function PluginsPage() {
                             Add plugins to extend Kimiko&apos;s capabilities.
                         </p>
                         <code className="text-[var(--accent)] bg-[var(--accent-muted)] px-3 py-1.5 rounded-lg text-xs font-mono">
-                            src/kimiko/plugins/installed/
+                            backend/src/kimiko/plugins/installed/
                         </code>
                     </div>
                 ) : filtered.length === 0 ? (
