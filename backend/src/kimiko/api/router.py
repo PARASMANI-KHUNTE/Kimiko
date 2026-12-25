@@ -2,19 +2,15 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from fastapi import APIRouter
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from sqlalchemy import text
 from starlette.responses import Response
 
 from kimiko import __version__
 from kimiko.api.v1 import agent, audio, chat, documents, memory, models, plugins, providers
 from kimiko.memory.short_term import ShortTermMemory
 from kimiko.models.schemas import HealthResponse
-
-# ── Dashboard path ──
-DASHBOARD_DIR = Path(__file__).resolve().parent.parent / "interface" / "dashboard"
 
 # ── v1 Router ──
 v1_router = APIRouter(prefix="/v1")
@@ -36,7 +32,7 @@ async def dashboard_info():
     """Information about the Next.js dashboard."""
     return {
         "message": "The Kimiko Dashboard is now a Next.js application.",
-        "location": "web/ directory",
+        "location": "frontend/ directory",
         "dev_url": "http://localhost:3000",
         "api_url": "http://localhost:8000/v1"
     }
@@ -47,6 +43,16 @@ async def health_check() -> HealthResponse:
     """System health check."""
     services: dict[str, str] = {}
 
+    # Check PostgreSQL
+    try:
+        from kimiko.db.session import session_scope
+
+        async with session_scope() as session:
+            await session.execute(text("SELECT 1"))
+        services["postgres"] = "ok"
+    except Exception:
+        services["postgres"] = "error"
+
     # Check Redis
     try:
         from kimiko.db.redis import get_redis
@@ -56,14 +62,17 @@ async def health_check() -> HealthResponse:
     except Exception:
         services["redis"] = "error"
 
-    # Check Ollama
+    # Check active LLM provider
     try:
         from kimiko.services.llm import get_llm_service
+        from kimiko.services.provider_registry import get_provider_registry
+
+        active_id = get_provider_registry().active_provider_id
         llm = get_llm_service()
         healthy = await llm.health_check()
-        services["ollama"] = "ok" if healthy else "error"
+        services[f"llm:{active_id}"] = "ok" if healthy else "error"
     except Exception:
-        services["ollama"] = "error"
+        services["llm"] = "error"
 
     # Check Qdrant
     try:
