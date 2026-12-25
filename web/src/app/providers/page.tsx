@@ -205,10 +205,37 @@ export default function ProvidersPage() {
                     )}
                 </section>
 
-                <section className="rounded-xl border border-[var(--border)] bg-[var(--bg-secondary)] p-5">
-                    <h2 className="text-sm font-semibold text-[var(--text-secondary)] uppercase tracking-wider mb-4">
+                <section className="rounded-xl border border-[var(--border)] bg-[var(--bg-secondary)] p-5 space-y-4">
+                    <h2 className="text-sm font-semibold text-[var(--text-secondary)] uppercase tracking-wider">
                         Add / Update Provider
                     </h2>
+                    <div className="flex flex-wrap gap-2">
+                        {[
+                            { id: "openrouter", name: "OpenRouter", type: "openai_compat" as ProviderType, base_url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini" },
+                            { id: "nvidia", name: "NVIDIA NIM", type: "openai_compat" as ProviderType, base_url: "https://integrate.api.nvidia.com/v1", model: "meta/llama-3.1-70b-instruct" },
+                            { id: "opencode", name: "OpenCode", type: "openai_compat" as ProviderType, base_url: "https://opencode.ai/zen/v1", model: "gpt-4o-mini" },
+                            { id: "groq", name: "Groq", type: "openai_compat" as ProviderType, base_url: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile" },
+                            { id: "together", name: "Together AI", type: "openai_compat" as ProviderType, base_url: "https://api.together.xyz/v1", model: "meta-llama/Llama-3.3-70B-Instruct-Turbo" },
+                            { id: "deepseek", name: "DeepSeek", type: "openai_compat" as ProviderType, base_url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+                            { id: "mistral", name: "Mistral AI", type: "openai_compat" as ProviderType, base_url: "https://api.mistral.ai/v1", model: "mistral-small-latest" },
+                            { id: "lmstudio", name: "LM Studio (Local)", type: "openai_compat" as ProviderType, base_url: "http://localhost:1234/v1", model: "local-model" },
+                        ].map((preset) => (
+                            <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() => {
+                                    setFormId(preset.id);
+                                    setFormName(preset.name);
+                                    setFormType(preset.type);
+                                    setFormBaseUrl(preset.base_url);
+                                    setFormModel(preset.model);
+                                }}
+                                className="px-2.5 py-1 rounded-md text-xs border border-[var(--border)] bg-[var(--bg-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors"
+                            >
+                                {preset.name}
+                            </button>
+                        ))}
+                    </div>
                     <form onSubmit={handleSave} className="grid sm:grid-cols-2 gap-4">
                         <label className="text-xs space-y-1">
                             <span className="text-[var(--text-muted)]">Provider ID</span>
