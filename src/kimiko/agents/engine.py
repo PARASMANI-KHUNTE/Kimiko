@@ -71,7 +71,12 @@ class AgentEngine:
         llm = get_llm_service()
 
         # Format tool descriptions for the prompt
-        tools = self.registry.list_tools()
+        user_role = state.get("user_role", "user")
+        tools = (
+            self.registry.list_tools()
+            if user_role == "user"
+            else self.registry.list_tools(user_role=user_role)
+        )
         tools_description = "\n".join([
             TOOL_TEMPLATE.format(
                 name=t.name,
@@ -128,7 +133,7 @@ class AgentEngine:
                 response = await llm.generate(
                     model=settings.default_model,
                     prompt=prompt,
-                    system=REACT_SYSTEM_PROMPT.format(tools_description=tools_description),
+                    system=system_content,
                     images=None,  # Drop images for the text model
                     temperature=0.1,
                     stop=["Observation:", "Observation :"]
@@ -184,8 +189,10 @@ class AgentEngine:
                     updates["action_input"], _ = json.JSONDecoder().raw_decode(
                         input_str[start:]
                     )
-            except (json.JSONDecodeError, ValueError):
-                updates["action_input"] = {}
+            except (json.JSONDecodeError, ValueError) as exc:
+                updates["action_input"] = {
+                    "__parse_error__": f"Error: Invalid JSON in Action Input ({exc}). Provide a valid JSON object."
+                }
             updates["next_step"] = "act"
 
             logger.info(
@@ -222,7 +229,20 @@ class AgentEngine:
                 "trace": (state.get("trace") or []) + [f"Observation: {err}"],
             }
 
-        tool = self.registry.get_tool(tool_name)
+        if isinstance(tool_input, dict) and "__parse_error__" in tool_input:
+            err = str(tool_input["__parse_error__"])
+            return {
+                "observation": err,
+                "messages": [HumanMessage(content=f"Observation: {err}")],
+                "trace": (state.get("trace") or []) + [f"Observation: {err}"],
+            }
+
+        user_role = state.get("user_role", "user")
+        tool = (
+            self.registry.get_tool(tool_name)
+            if user_role == "user"
+            else self.registry.get_tool(tool_name, user_role=user_role)
+        )
         if not tool:
             err = f"Error: Tool '{tool_name}' not found."
             return {
@@ -248,15 +268,19 @@ class AgentEngine:
         history: list[BaseMessage] | None = None,
         images: list[str] | None = None,
         max_steps: int | None = None,
+        user_role: str = "user",
     ) -> AgentState:
         return {
             "messages": (history or []) + [HumanMessage(content=goal)],
             "next_step": "reason",
             "thought": None,
             "action": None,
+            "action_input": {},
             "observation": None,
             "step_count": 0,
             "max_steps": max_steps if max_steps is not None else self.max_steps,
+            "model": None,
+            "user_role": user_role,
             "images": images or [],
             "trace": [],
         }
@@ -325,7 +349,11 @@ class AgentEngine:
                 if thought:
                     yield {"event": "thought", "step": current_step, "data": thought}
 
-                if updates.get("next_step") == "act" and updates.get("action"):
+                if (
+                    updates.get("next_step") == "act"
+                    and updates.get("action")
+                    and current_step < initial_state["max_steps"]
+                ):
                     current_tool = updates["action"]
                     yield {
                         "event": "tool_call",
