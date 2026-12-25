@@ -73,7 +73,6 @@ async def close_qdrant() -> None:
             await _client.close()
         finally:
             _client = None
-        _client = None
 
 
 def get_qdrant() -> AsyncQdrantClient:
