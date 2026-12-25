@@ -24,9 +24,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 import keyboard
-import mss
 import psutil
-import pygetwindow as gw
 import pyperclip
 from PIL import Image
 
@@ -47,6 +45,16 @@ from kimiko.os.powershell_executor import (
 )
 from kimiko.os.screen_context import ScreenContextEngine
 from kimiko.tools.os_filesystem import OSFileSystem
+
+try:
+    import mss  # type: ignore[import-not-found]
+except ImportError:
+    mss = None  # type: ignore[assignment]
+
+try:
+    import pygetwindow as gw  # type: ignore[import-not-found]
+except ImportError:
+    gw = None  # type: ignore[assignment]
 
 settings = get_settings()
 
