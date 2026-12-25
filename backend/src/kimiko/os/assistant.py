@@ -33,6 +33,18 @@ from PIL import Image
 from kimiko.config import get_settings
 from kimiko.os.automation_executor import AutomationExecutor
 from kimiko.os.command_executor import CommandExecutor
+from kimiko.os.powershell_executor import (
+    DEFAULT_TIMEOUT_SECONDS,
+    classify_powershell_risk,
+    compute_payload_hash,
+    compute_script_hash,
+    contains_suspicious_unicode,
+    escape_invisible_unicode,
+    execute_powershell,
+    extract_referenced_python_files,
+    is_process_elevated,
+    validate_powershell_request,
+)
 from kimiko.os.screen_context import ScreenContextEngine
 from kimiko.tools.os_filesystem import OSFileSystem
 
@@ -68,9 +80,12 @@ STATE = {
 OS_USER_ID = "00000000-0000-0000-0000-000000000001"
 
 # ── Bridge security ──
-# The local bridge exposes host file/command access. Every request must carry
-# this token, and browser-style requests must come from an allowed origin.
+# Separate channels prevent the agent from approving its own PowerShell proposals:
+# - AGENT_TOKEN: may queue actions & poll results only (blocked from /approval/pending|confirm|deny).
+# - UI_TOKEN: held only by the human approval UI (required for /approval/pending|confirm|deny).
 BRIDGE_TOKEN = os.environ.get("KIMIKO_OS_BRIDGE_TOKEN") or secrets.token_urlsafe(32)
+AGENT_TOKEN = os.environ.get("KIMIKO_OS_AGENT_TOKEN") or ""
+UI_TOKEN = os.environ.get("KIMIKO_OS_UI_TOKEN") or ""
 ALLOWED_BRIDGE_ORIGINS = {"file://", "null"} | {
     origin.strip()
     for origin in os.environ.get("KIMIKO_OS_ALLOWED_ORIGINS", "").split(",")
@@ -309,11 +324,25 @@ class ContextServer(BaseHTTPRequestHandler):
 
     def _is_authorized(self):
         token = self.headers.get("X-Kimiko-Bridge-Token", "")
-        return (
-            self._origin_allowed()
-            and bool(token)
-            and hmac.compare_digest(token, BRIDGE_TOKEN)
-        )
+        if not self._origin_allowed() or not token:
+            return False
+        candidates = [BRIDGE_TOKEN]
+        if AGENT_TOKEN:
+            candidates.append(AGENT_TOKEN)
+        if UI_TOKEN:
+            candidates.append(UI_TOKEN)
+        return any(hmac.compare_digest(token, c) for c in candidates if c)
+
+    def _is_ui_authorized(self):
+        """Restrict human approval endpoints to UI_TOKEN when separated from AGENT_TOKEN."""
+        token = self.headers.get("X-Kimiko-Bridge-Token", "")
+        if not self._origin_allowed() or not token:
+            return False
+        if UI_TOKEN:
+            return hmac.compare_digest(token, UI_TOKEN)
+        if AGENT_TOKEN and hmac.compare_digest(token, AGENT_TOKEN):
+            return False
+        return hmac.compare_digest(token, BRIDGE_TOKEN)
 
     def _send_cors_headers(self):
         # Never reflect an untrusted origin (and never use the wildcard).
@@ -350,6 +379,7 @@ class ContextServer(BaseHTTPRequestHandler):
         token = payload.get("confirm_token", "")
         return (
             bool(pending)
+            and pending.get("status") == "pending"
             and bool(token)
             and isinstance(token, str)
             and hmac.compare_digest(token, pending.get("confirm_token", ""))
@@ -461,6 +491,8 @@ class ContextServer(BaseHTTPRequestHandler):
             pass
 
         elif path == "/approval/pending":
+            if not self._is_ui_authorized():
+                return self._json_response({"error": "ui approval token required"}, 403)
             with STATE_LOCK:
                 pending = STATE["pending_action"]
             self._json_response({"pending": pending})
@@ -522,6 +554,72 @@ class ContextServer(BaseHTTPRequestHandler):
             action_id = self._queue_action("file_write", path=f_path, content=content)
             self._json_response({"action_id": action_id, "status": "pending"})
 
+        elif self.path == "/powershell/run":
+            cur_settings = get_settings()
+            if not cur_settings.os_enable_powershell:
+                return self._json_response(
+                    {"error": "PowerShell execution is disabled (set KIMIKO_OS_ENABLE_POWERSHELL=true)"},
+                    403,
+                )
+            script = payload.get("script")
+            cwd = payload.get("cwd")
+            reason = str(payload.get("reason") or "")
+            raw_timeout = payload.get("timeout", DEFAULT_TIMEOUT_SECONDS)
+            mode = payload.get("mode", "background")
+
+            try:
+                effective_timeout, effective_mode = validate_powershell_request(
+                    script,
+                    timeout=raw_timeout,
+                    mode=mode,
+                    max_timeout=cur_settings.os_powershell_timeout,
+                )
+            except ValueError as exc:
+                return self._json_response({"error": str(exc)}, 400)
+
+            if cwd is not None:
+                if not isinstance(cwd, str) or not cwd.strip():
+                    return self._json_response({"error": "Invalid cwd"}, 400)
+                if not _is_bridge_path_safe(cwd):
+                    return self._json_response({"error": "Access denied: cwd outside allowed roots"}, 403)
+
+            ref_files = extract_referenced_python_files(script, cwd=cwd)
+            ref_hashes = {r["path"]: r["sha256"] for r in ref_files}
+            risk_level = classify_powershell_risk(script)
+            script_hash = compute_script_hash(script)
+            payload_hash = compute_payload_hash(
+                script, cwd, effective_timeout, effective_mode, ref_hashes
+            )
+            suspicious_unicode = contains_suspicious_unicode(script) or contains_suspicious_unicode(reason)
+
+            with STATE_LOCK:
+                action_id = self._queue_action(
+                    "powershell",
+                    script=script,
+                    script_display=escape_invisible_unicode(script),
+                    script_hash=script_hash,
+                    payload_hash=payload_hash,
+                    cwd=cwd,
+                    timeout=effective_timeout,
+                    mode=effective_mode,
+                    reason=reason,
+                    reason_display=escape_invisible_unicode(reason),
+                    reason_label="Model-written (untrusted — not evidence of safety)",
+                    suspicious_unicode=suspicious_unicode,
+                    risk_level=risk_level,
+                    referenced_files=ref_files,
+                    referenced_file_hashes=ref_hashes,
+                    created_at=time.time(),
+                )
+            # Never return confirm_token to the caller that queued the action.
+            self._json_response({
+                "action_id": action_id,
+                "status": "pending",
+                "payload_hash": payload_hash,
+                "script_hash": script_hash,
+                "risk_level": risk_level,
+            })
+
         elif self.path == "/automation/run":
             action = payload.get("action")
             params = payload.get("params", {})
@@ -529,12 +627,24 @@ class ContextServer(BaseHTTPRequestHandler):
             self._json_response({"action_id": action_id, "status": "pending"})
 
         elif self.path == "/approval/confirm":
+            if not self._is_ui_authorized():
+                return self._json_response({"error": "ui approval token required"}, 403)
             with STATE_LOCK:
+                pending = STATE["pending_action"]
+                if pending and pending.get("status") == "executing":
+                    return self._json_response({"error": "Action already executing"}, 409)
                 if not self._confirmation_valid(payload):
                     return self._json_response({"error": "Invalid confirmation token"}, 400)
+                if pending["type"] == "powershell":
+                    supplied_hash = payload.get("payload_hash", "")
+                    if not supplied_hash or not hmac.compare_digest(
+                        str(supplied_hash), pending.get("payload_hash", "")
+                    ):
+                        return self._json_response({"error": "Payload hash mismatch"}, 400)
 
-                # Snapshot action before releasing lock for execution
-                action = dict(STATE["pending_action"])
+                # Atomic single-use transition prevents double-click / replay races.
+                pending["status"] = "executing"
+                action = dict(pending)
             action_id = action["id"]
             result_data = None
 
@@ -558,6 +668,45 @@ class ContextServer(BaseHTTPRequestHandler):
                     STATE["pending_action"] = None
                 self._json_response({"success": True, "result": result})
 
+            elif action["type"] == "powershell":
+                try:
+                    result = execute_powershell(
+                        action["script"],
+                        cwd=action.get("cwd"),
+                        timeout=action.get("timeout", DEFAULT_TIMEOUT_SECONDS),
+                        mode=action.get("mode", "background"),
+                        expected_file_hashes=action.get("referenced_file_hashes"),
+                        max_timeout=get_settings().os_powershell_timeout,
+                    )
+                except ValueError as exc:
+                    result = {
+                        "success": False,
+                        "stdout": "",
+                        "stderr": str(exc),
+                        "exit_code": -1,
+                        "timed_out": False,
+                        "duration_ms": 0.0,
+                    }
+                result_data = {
+                    **result,
+                    "script_hash": action.get("script_hash"),
+                    "payload_hash": action.get("payload_hash"),
+                    "risk_level": action.get("risk_level"),
+                    "mode": action.get("mode"),
+                }
+                with STATE_LOCK:
+                    STATE["action_results"][action_id] = result_data
+                    STATE["terminal_history"].append({
+                        "command": f"[ps1:{action.get('risk_level')}] {action['script'][:80]}",
+                        "script_hash": action.get("script_hash"),
+                        "payload_hash": action.get("payload_hash"),
+                        "timestamp": int(time.time()),
+                        "status": "success" if result_data["success"] else "error",
+                        "result_preview": (result_data.get("stdout") or result_data.get("stderr") or "")[:100],
+                    })
+                    STATE["pending_action"] = None
+                self._json_response({"success": result_data["success"], "result": result_data})
+
             elif action["type"] == "file_write":
                 success = OSFileSystem.write_file(action["path"], action["content"])
                 result_data = {"success": success}
@@ -576,6 +725,8 @@ class ContextServer(BaseHTTPRequestHandler):
                 self._json_response({"success": True, "result": result})
 
         elif self.path == "/approval/deny":
+            if not self._is_ui_authorized():
+                return self._json_response({"error": "ui approval token required"}, 403)
             with STATE_LOCK:
                 if not self._confirmation_valid(payload):
                     return self._json_response({"error": "Invalid confirmation token"}, 400)
@@ -751,7 +902,8 @@ class HotkeyManager:
         self.capture_context()
         ui_path = os.path.join(os.path.dirname(__file__), "ui-electron")
         ui_env = os.environ.copy()
-        ui_env["KIMIKO_OS_BRIDGE_TOKEN"] = BRIDGE_TOKEN
+        ui_env.pop("KIMIKO_OS_AGENT_TOKEN", None)
+        ui_env["KIMIKO_OS_BRIDGE_TOKEN"] = UI_TOKEN or BRIDGE_TOKEN
         self.ui_process = subprocess.Popen(
             [self.electron_path, "."],
             cwd=ui_path,
@@ -773,6 +925,9 @@ class HotkeyManager:
 
     # ── Main Entry ──
     def start(self):
+        if is_process_elevated():
+            print("❌ Refusing to start OS Bridge with elevated (Administrator/root) privileges.")
+            sys.exit(1)
         # 1. Singleton via port lock
         try:
             server = ThreadingHTTPServer(("127.0.0.1", 8001), ContextServer)

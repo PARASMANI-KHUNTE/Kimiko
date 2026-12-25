@@ -46,6 +46,7 @@ from kimiko.tools.automation import AppAutomationTool
 from kimiko.tools.core import CalculatorTool, FileSystemTool
 from kimiko.tools.datetime_tool import DateTimeTool
 from kimiko.tools.os_filesystem import OSFileSystemTool
+from kimiko.tools.powershell import PowerShellTool
 from kimiko.tools.registry import ToolRegistry
 from kimiko.tools.search import WebSearchTool
 from kimiko.tools.system_context import SystemContextTool
@@ -84,8 +85,9 @@ class RequestOrchestrator:
         self.tool_registry.register(OSFileSystemTool())
         self.tool_registry.register(SystemContextTool())
         self.tool_registry.register(AppAutomationTool())
+        self.tool_registry.register(PowerShellTool())
 
-        # Load external plugins dynammically from src/kimiko/plugins/installed/
+        # Load external plugins dynamically from backend/src/kimiko/plugins/installed/
         self.plugin_manager = PluginManager(self.tool_registry)
         loaded_plugins = self.plugin_manager.load_plugins()
         logger.info("plugins_loaded", count=loaded_plugins)
