@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, TypedDict
+from typing import Annotated, Any, TypedDict
 
 from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages
@@ -24,8 +24,11 @@ class AgentState(TypedDict):
     next_step: str
     thought: str | None
     action: str | None
+    action_input: dict[str, Any]
     observation: str | None
     step_count: int
     max_steps: int
+    model: str | None
+    user_role: str
     images: list[str] | None
     trace: list[str]

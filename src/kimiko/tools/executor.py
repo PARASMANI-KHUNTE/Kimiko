@@ -129,15 +129,15 @@ class ToolExecutor:
 
         except TimeoutError:
             duration_ms = (time.time() - start_time) * 1000
-            logger.error("tool_timeout", tool=tool_name, timeout=self.timeout)
+            logger.error("tool_timeout", tool=tool_name, timeout=effective_timeout)
             await self._record_audit(
                 tool_name,
                 redacted_args,
                 duration_ms,
                 "timeout",
-                error_preview=f"Timed out after {self.timeout}s",
+                error_preview=f"Timed out after {effective_timeout}s",
             )
-            return f"Error: Tool {tool_name} timed out after {self.timeout}s."
+            return f"Error: Tool {tool_name} timed out after {effective_timeout}s."
 
         except Exception as e:
             duration_ms = (time.time() - start_time) * 1000
@@ -156,10 +156,11 @@ class ToolExecutor:
         if not self.allowed_paths:
             return False
 
-        real_path = os.path.realpath(path)
+        real_path = os.path.normcase(os.path.realpath(path))
         for allowed in self.allowed_paths:
+            norm_allowed = os.path.normcase(allowed)
             try:
-                if os.path.commonpath([real_path, allowed]) == allowed:
+                if os.path.commonpath([real_path, norm_allowed]) == norm_allowed:
                     return True
             except ValueError:
                 continue

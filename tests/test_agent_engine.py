@@ -141,3 +141,90 @@ async def test_stream_falls_back_when_graph_lacks_astream():
     events = [ev async for ev in agent.stream("calculate")]
     assert [ev["event"] for ev in events] == ["thought", "answer", "done"]
     assert events[1]["data"] == "done"
+
+
+@pytest.mark.asyncio()
+async def test_langgraph_preserves_action_input_between_reason_and_act(monkeypatch):
+    from pydantic import BaseModel
+
+    from kimiko.tools.base import BaseTool
+    from kimiko.tools.registry import ToolRegistry
+
+    class _EchoArgs(BaseModel):
+        msg: str
+
+    class _EchoTool(BaseTool):
+        def __init__(self):
+            super().__init__(name="echo", description="echo", capabilities=[])
+            self.received = []
+
+        @property
+        def args_schema(self):
+            return _EchoArgs
+
+        async def run(self, msg: str) -> str:
+            self.received.append(msg)
+            return f"echo:{msg}"
+
+    tool = _EchoTool()
+    registry = ToolRegistry()
+    registry.register(tool)
+
+    calls = iter([
+        {"response": 'Thought: call echo\nAction: echo\nAction Input: {"msg": "hello"}'},
+        {"response": "Thought: done\nFinal Answer: echo:hello"},
+    ])
+
+    class FakeLLM:
+        async def generate(self, **kwargs):
+            return next(calls)
+
+    monkeypatch.setattr(engine_module, "get_llm_service", lambda: FakeLLM())
+    monkeypatch.setattr(
+        "kimiko.config.get_settings",
+        lambda: SimpleNamespace(default_model="test-model", os_vision_model="test-vision"),
+    )
+
+    agent = AgentEngine(tool_registry=registry, max_steps=4)
+    answer, _trace = await agent.run("say hello")
+
+    assert tool.received == ["hello"]
+    assert answer == "echo:hello"
+
+
+@pytest.mark.asyncio()
+async def test_invalid_action_input_json_surfaces_parse_error_observation(monkeypatch):
+    agent = AgentEngine.__new__(AgentEngine)
+    agent.registry = SimpleNamespace(list_tools=lambda: [])
+    agent.max_steps = 5
+
+    class FakeLLM:
+        async def generate(self, **kwargs):
+            return {"response": "Thought: bad json\nAction: echo\nAction Input: {bad json"}
+
+    monkeypatch.setattr(engine_module, "get_llm_service", lambda: FakeLLM())
+    monkeypatch.setattr(
+        "kimiko.config.get_settings",
+        lambda: SimpleNamespace(default_model="test-model", os_vision_model="test-vision"),
+    )
+
+    state = agent._build_initial_state("test")
+    update = await agent.reason(state)
+    assert "__parse_error__" in update["action_input"]
+
+    act_res = await agent.act({**state, **update})
+    assert "Invalid JSON in Action Input" in act_res["observation"]
+    assert "Observation:" in act_res["messages"][0].content
+
+
+def test_tool_executor_is_path_safe_normalizes_case(tmp_path):
+    from kimiko.tools.executor import ToolExecutor
+
+    allowed_dir = tmp_path / "AllowedDir"
+    allowed_dir.mkdir()
+    target = allowed_dir / "file.txt"
+    target.write_text("ok", encoding="utf-8")
+
+    executor = ToolExecutor(allowed_paths=[str(allowed_dir)])
+    assert executor.is_path_safe(str(target).lower()) is True
+    assert executor.is_path_safe(str(target).upper()) is True
