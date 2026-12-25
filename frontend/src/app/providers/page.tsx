@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import PageHeader from "@/components/PageHeader";
 import {
+    deleteProvider,
     listProviders,
     switchActiveProvider,
     testProvider,
@@ -12,6 +13,42 @@ import {
     type ProviderType,
 } from "@/lib/providers";
 
+const BUILTIN_IDS = new Set([
+    "ollama",
+    "openai",
+    "anthropic",
+    "gemini",
+    "openrouter",
+    "nvidia",
+    "opencode",
+    "groq",
+    "together",
+    "deepseek",
+    "mistral",
+    "lmstudio",
+]);
+
+const PRESETS: Array<{
+    id: string;
+    name: string;
+    type: ProviderType;
+    base_url: string;
+    model: string;
+}> = [
+    { id: "ollama", name: "Ollama (Local)", type: "ollama", base_url: "http://127.0.0.1:11434", model: "qwen3.5:4b" },
+    { id: "openai", name: "OpenAI", type: "openai_compat", base_url: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+    { id: "anthropic", name: "Anthropic Claude", type: "anthropic", base_url: "https://api.anthropic.com/v1", model: "claude-3-5-sonnet-latest" },
+    { id: "gemini", name: "Google Gemini", type: "gemini", base_url: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-2.0-flash" },
+    { id: "openrouter", name: "OpenRouter", type: "openai_compat", base_url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini" },
+    { id: "nvidia", name: "NVIDIA NIM", type: "openai_compat", base_url: "https://integrate.api.nvidia.com/v1", model: "meta/llama-3.1-70b-instruct" },
+    { id: "opencode", name: "OpenCode", type: "openai_compat", base_url: "https://opencode.ai/zen/v1", model: "gpt-4o-mini" },
+    { id: "groq", name: "Groq", type: "openai_compat", base_url: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile" },
+    { id: "together", name: "Together AI", type: "openai_compat", base_url: "https://api.together.xyz/v1", model: "meta-llama/Llama-3.3-70B-Instruct-Turbo" },
+    { id: "deepseek", name: "DeepSeek", type: "openai_compat", base_url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+    { id: "mistral", name: "Mistral AI", type: "openai_compat", base_url: "https://api.mistral.ai/v1", model: "mistral-small-latest" },
+    { id: "lmstudio", name: "LM Studio (Local)", type: "openai_compat", base_url: "http://localhost:1234/v1", model: "local-model" },
+];
+
 export default function ProvidersPage() {
     const [providers, setProviders] = useState<ProviderInfo[]>([]);
     const [activeId, setActiveId] = useState<string>("");
@@ -20,7 +57,7 @@ export default function ProvidersPage() {
     const [error, setError] = useState<string | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
     const [testResults, setTestResults] = useState<Record<string, ProviderTestResult>>({});
-    const [busyId, setBusyId] = useState<string | null>(null);
+    const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
 
     // Add / Update form state
     const [formId, setFormId] = useState("openrouter");
@@ -29,7 +66,12 @@ export default function ProvidersPage() {
     const [formBaseUrl, setFormBaseUrl] = useState("https://openrouter.ai/api/v1");
     const [formModel, setFormModel] = useState("openai/gpt-4o-mini");
     const [formApiKey, setFormApiKey] = useState("");
+    const [formEnabled, setFormEnabled] = useState(true);
     const [saving, setSaving] = useState(false);
+
+    const setCardBusy = (id: string, busy: boolean) => {
+        setBusyIds((prev) => ({ ...prev, [id]: busy }));
+    };
 
     const refresh = useCallback(async () => {
         setLoading(true);
@@ -51,20 +93,26 @@ export default function ProvidersPage() {
     }, [refresh]);
 
     const handleTest = async (id: string) => {
-        setBusyId(id);
+        setCardBusy(id, true);
         setError(null);
+        setNotice(null);
+        setTestResults((prev) => {
+            const next = { ...prev };
+            delete next[id];
+            return next;
+        });
         try {
             const res = await testProvider(id);
             setTestResults((prev) => ({ ...prev, [id]: res }));
         } catch (err) {
             setError(err instanceof Error ? err.message : "Provider test failed");
         } finally {
-            setBusyId(null);
+            setCardBusy(id, false);
         }
     };
 
     const handleActivate = async (provider: ProviderInfo) => {
-        setBusyId(provider.id);
+        setCardBusy(provider.id, true);
         setError(null);
         setNotice(null);
         try {
@@ -76,26 +124,82 @@ export default function ProvidersPage() {
         } catch (err) {
             setError(err instanceof Error ? err.message : "Failed to switch provider");
         } finally {
-            setBusyId(null);
+            setCardBusy(provider.id, false);
+        }
+    };
+
+    const handleToggleEnabled = async (provider: ProviderInfo) => {
+        setCardBusy(provider.id, true);
+        setError(null);
+        setNotice(null);
+        try {
+            await upsertProvider(provider.id, {
+                name: provider.name,
+                type: provider.type,
+                base_url: provider.base_url,
+                default_model: provider.default_model,
+                enabled: !provider.enabled,
+            });
+            setNotice(`${provider.name} ${!provider.enabled ? "enabled" : "disabled"}.`);
+            await refresh();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to update provider");
+        } finally {
+            setCardBusy(provider.id, false);
+        }
+    };
+
+    const handleEdit = (provider: ProviderInfo) => {
+        setFormId(provider.id);
+        setFormName(provider.name);
+        setFormType(provider.type);
+        setFormBaseUrl(provider.base_url);
+        setFormModel(provider.default_model);
+        setFormEnabled(provider.enabled);
+        setFormApiKey("");
+        document.getElementById("provider-form-section")?.scrollIntoView({ behavior: "smooth" });
+    };
+
+    const handleDelete = async (provider: ProviderInfo) => {
+        if (!window.confirm(`Delete custom provider "${provider.name}"?`)) return;
+        setCardBusy(provider.id, true);
+        setError(null);
+        setNotice(null);
+        try {
+            await deleteProvider(provider.id);
+            setNotice(`Deleted provider "${provider.name}".`);
+            await refresh();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to delete provider");
+        } finally {
+            setCardBusy(provider.id, false);
         }
     };
 
     const handleSave = async (e: React.FormEvent) => {
         e.preventDefault();
+        const trimmedId = formId.trim();
+        const trimmedName = formName.trim();
+        const trimmedUrl = formBaseUrl.trim();
+        const trimmedModel = formModel.trim();
+        if (!trimmedId || !trimmedName || !trimmedUrl || !trimmedModel) {
+            setError("All required provider fields must be non-empty.");
+            return;
+        }
         setSaving(true);
         setError(null);
         setNotice(null);
         try {
-            await upsertProvider(formId.trim(), {
-                name: formName.trim(),
+            await upsertProvider(trimmedId, {
+                name: trimmedName,
                 type: formType,
-                base_url: formBaseUrl.trim(),
-                default_model: formModel.trim(),
+                base_url: trimmedUrl,
+                default_model: trimmedModel,
                 api_key: formApiKey.trim() || null,
-                enabled: true,
+                enabled: formEnabled,
             });
             setFormApiKey("");
-            setNotice(`Saved provider "${formName.trim()}".`);
+            setNotice(`Saved provider "${trimmedName}".`);
             await refresh();
         } catch (err) {
             setError(err instanceof Error ? err.message : "Failed to save provider");
@@ -103,6 +207,8 @@ export default function ProvidersPage() {
             setSaving(false);
         }
     };
+
+    const editingExisting = providers.find((p) => p.id === formId.trim());
 
     return (
         <div className="flex flex-col h-full bg-[var(--bg-primary)] text-[var(--text-primary)] overflow-y-auto">
@@ -114,12 +220,19 @@ export default function ProvidersPage() {
 
             <div className="max-w-4xl w-full mx-auto p-6 space-y-6">
                 {error && (
-                    <div className="rounded-lg border border-[var(--error)] bg-[var(--error)]/10 px-4 py-3 text-sm text-[var(--error)]">
+                    <div
+                        role="alert"
+                        className="rounded-lg border border-[var(--error)] bg-[var(--error)]/10 px-4 py-3 text-sm text-[var(--error)]"
+                    >
                         {error}
                     </div>
                 )}
                 {notice && (
-                    <div className="rounded-lg border border-[var(--success)] bg-[var(--success)]/10 px-4 py-3 text-sm text-[var(--success)]">
+                    <div
+                        role="status"
+                        aria-live="polite"
+                        className="rounded-lg border border-[var(--success)] bg-[var(--success)]/10 px-4 py-3 text-sm text-[var(--success)]"
+                    >
                         {notice}
                     </div>
                 )}
@@ -134,6 +247,8 @@ export default function ProvidersPage() {
                         <div className="grid gap-3">
                             {providers.map((p) => {
                                 const t = testResults[p.id];
+                                const isBusy = Boolean(busyIds[p.id]);
+                                const isCustom = !BUILTIN_IDS.has(p.id);
                                 return (
                                     <div
                                         key={p.id}
@@ -156,10 +271,23 @@ export default function ProvidersPage() {
                                                         Active
                                                     </span>
                                                 )}
-                                                {p.has_api_key && (
+                                                {!p.enabled && (
+                                                    <span className="text-xs px-2 py-0.5 rounded bg-[var(--bg-card)] text-[var(--text-muted)]">
+                                                        Disabled
+                                                    </span>
+                                                )}
+                                                {p.has_api_key ? (
                                                     <span className="text-xs px-2 py-0.5 rounded bg-[var(--bg-card)] text-[var(--success)]">
                                                         Key saved
                                                     </span>
+                                                ) : (
+                                                    p.type !== "ollama" &&
+                                                    !p.base_url.includes("localhost") &&
+                                                    !p.base_url.includes("127.0.0.1") && (
+                                                        <span className="text-xs px-2 py-0.5 rounded bg-[var(--bg-card)] text-[var(--warning)]">
+                                                            Key missing
+                                                        </span>
+                                                    )
                                                 )}
                                             </div>
                                             <p className="text-xs text-[var(--text-muted)] truncate">
@@ -167,6 +295,7 @@ export default function ProvidersPage() {
                                             </p>
                                             {t && (
                                                 <p
+                                                    aria-live="polite"
                                                     className={`text-xs ${
                                                         t.ok
                                                             ? "text-[var(--success)]"
@@ -175,25 +304,56 @@ export default function ProvidersPage() {
                                                 >
                                                     {t.ok
                                                         ? `Reachable (${t.latency_ms} ms)`
-                                                        : `Error: ${t.error ?? `HTTP ${t.status_code}`}`}
+                                                        : `Error: ${t.error ?? (t.status_code !== null ? `HTTP ${t.status_code}` : "unreachable")} (${t.latency_ms} ms)`}
                                                 </p>
                                             )}
                                         </div>
 
-                                        <div className="flex items-center gap-2 shrink-0">
+                                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
                                             <button
                                                 type="button"
-                                                disabled={busyId === p.id}
-                                                onClick={() => void handleTest(p.id)}
-                                                className="px-3 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] hover:bg-[var(--bg-card)] disabled:opacity-50"
+                                                aria-label={`Edit ${p.name}`}
+                                                disabled={isBusy}
+                                                onClick={() => handleEdit(p)}
+                                                className="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] hover:bg-[var(--bg-card)] disabled:opacity-50"
                                             >
-                                                Test
+                                                Edit
                                             </button>
                                             <button
                                                 type="button"
-                                                disabled={p.active || !p.enabled || busyId === p.id}
+                                                aria-label={`${p.enabled ? "Disable" : "Enable"} ${p.name}`}
+                                                disabled={isBusy || p.active}
+                                                onClick={() => void handleToggleEnabled(p)}
+                                                className="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] hover:bg-[var(--bg-card)] disabled:opacity-40"
+                                            >
+                                                {p.enabled ? "Disable" : "Enable"}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                aria-label={`Test ${p.name}`}
+                                                disabled={isBusy}
+                                                onClick={() => void handleTest(p.id)}
+                                                className="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] hover:bg-[var(--bg-card)] disabled:opacity-50"
+                                            >
+                                                {isBusy ? "Working…" : "Test"}
+                                            </button>
+                                            {isCustom && !p.active && (
+                                                <button
+                                                    type="button"
+                                                    aria-label={`Delete ${p.name}`}
+                                                    disabled={isBusy}
+                                                    onClick={() => void handleDelete(p)}
+                                                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--error)]/40 text-[var(--error)] hover:bg-[var(--error)]/10 disabled:opacity-50"
+                                                >
+                                                    Delete
+                                                </button>
+                                            )}
+                                            <button
+                                                type="button"
+                                                aria-label={`Use ${p.name}`}
+                                                disabled={p.active || !p.enabled || isBusy}
                                                 onClick={() => void handleActivate(p)}
-                                                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--accent)] text-white hover:opacity-90 disabled:opacity-40"
+                                                className="btn-primary px-3 py-1.5 rounded-lg text-xs font-medium disabled:opacity-40"
                                             >
                                                 {p.active ? "Selected" : "Use Provider"}
                                             </button>
@@ -205,21 +365,15 @@ export default function ProvidersPage() {
                     )}
                 </section>
 
-                <section className="rounded-xl border border-[var(--border)] bg-[var(--bg-secondary)] p-5 space-y-4">
+                <section
+                    id="provider-form-section"
+                    className="rounded-xl border border-[var(--border)] bg-[var(--bg-secondary)] p-5 space-y-4"
+                >
                     <h2 className="text-sm font-semibold text-[var(--text-secondary)] uppercase tracking-wider">
                         Add / Update Provider
                     </h2>
                     <div className="flex flex-wrap gap-2">
-                        {[
-                            { id: "openrouter", name: "OpenRouter", type: "openai_compat" as ProviderType, base_url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini" },
-                            { id: "nvidia", name: "NVIDIA NIM", type: "openai_compat" as ProviderType, base_url: "https://integrate.api.nvidia.com/v1", model: "meta/llama-3.1-70b-instruct" },
-                            { id: "opencode", name: "OpenCode", type: "openai_compat" as ProviderType, base_url: "https://opencode.ai/zen/v1", model: "gpt-4o-mini" },
-                            { id: "groq", name: "Groq", type: "openai_compat" as ProviderType, base_url: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile" },
-                            { id: "together", name: "Together AI", type: "openai_compat" as ProviderType, base_url: "https://api.together.xyz/v1", model: "meta-llama/Llama-3.3-70B-Instruct-Turbo" },
-                            { id: "deepseek", name: "DeepSeek", type: "openai_compat" as ProviderType, base_url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
-                            { id: "mistral", name: "Mistral AI", type: "openai_compat" as ProviderType, base_url: "https://api.mistral.ai/v1", model: "mistral-small-latest" },
-                            { id: "lmstudio", name: "LM Studio (Local)", type: "openai_compat" as ProviderType, base_url: "http://localhost:1234/v1", model: "local-model" },
-                        ].map((preset) => (
+                        {PRESETS.map((preset) => (
                             <button
                                 key={preset.id}
                                 type="button"
@@ -229,6 +383,8 @@ export default function ProvidersPage() {
                                     setFormType(preset.type);
                                     setFormBaseUrl(preset.base_url);
                                     setFormModel(preset.model);
+                                    setFormEnabled(true);
+                                    setFormApiKey("");
                                 }}
                                 className="px-2.5 py-1 rounded-md text-xs border border-[var(--border)] bg-[var(--bg-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors"
                             >
@@ -237,27 +393,39 @@ export default function ProvidersPage() {
                         ))}
                     </div>
                     <form onSubmit={handleSave} className="grid sm:grid-cols-2 gap-4">
-                        <label className="text-xs space-y-1">
-                            <span className="text-[var(--text-muted)]">Provider ID</span>
+                        <div className="text-xs space-y-1">
+                            <label htmlFor="provider-id" className="block text-[var(--text-muted)]">
+                                Provider ID
+                            </label>
                             <input
+                                id="provider-id"
                                 value={formId}
                                 onChange={(e) => setFormId(e.target.value)}
                                 required
+                                maxLength={64}
+                                pattern="^[a-zA-Z0-9_-]+$"
                                 className="w-full px-3 py-2 rounded-lg bg-[var(--bg-primary)] border border-[var(--border)] text-sm"
                             />
-                        </label>
-                        <label className="text-xs space-y-1">
-                            <span className="text-[var(--text-muted)]">Display Name</span>
+                        </div>
+                        <div className="text-xs space-y-1">
+                            <label htmlFor="provider-name" className="block text-[var(--text-muted)]">
+                                Display Name
+                            </label>
                             <input
+                                id="provider-name"
                                 value={formName}
                                 onChange={(e) => setFormName(e.target.value)}
                                 required
+                                maxLength={120}
                                 className="w-full px-3 py-2 rounded-lg bg-[var(--bg-primary)] border border-[var(--border)] text-sm"
                             />
-                        </label>
-                        <label className="text-xs space-y-1">
-                            <span className="text-[var(--text-muted)]">Adapter Type</span>
+                        </div>
+                        <div className="text-xs space-y-1">
+                            <label htmlFor="provider-type" className="block text-[var(--text-muted)]">
+                                Adapter Type
+                            </label>
                             <select
+                                id="provider-type"
                                 value={formType}
                                 onChange={(e) => setFormType(e.target.value as ProviderType)}
                                 className="w-full px-3 py-2 rounded-lg bg-[var(--bg-primary)] border border-[var(--border)] text-sm"
@@ -267,42 +435,62 @@ export default function ProvidersPage() {
                                 <option value="anthropic">Anthropic Claude</option>
                                 <option value="gemini">Google Gemini</option>
                             </select>
-                        </label>
-                        <label className="text-xs space-y-1">
-                            <span className="text-[var(--text-muted)]">Default Model</span>
+                        </div>
+                        <div className="text-xs space-y-1">
+                            <label htmlFor="provider-model" className="block text-[var(--text-muted)]">
+                                Default Model
+                            </label>
                             <input
+                                id="provider-model"
                                 value={formModel}
                                 onChange={(e) => setFormModel(e.target.value)}
                                 required
                                 className="w-full px-3 py-2 rounded-lg bg-[var(--bg-primary)] border border-[var(--border)] text-sm"
                             />
-                        </label>
-                        <label className="text-xs space-y-1 sm:col-span-2">
-                            <span className="text-[var(--text-muted)]">Base URL</span>
+                        </div>
+                        <div className="text-xs space-y-1 sm:col-span-2">
+                            <label htmlFor="provider-url" className="block text-[var(--text-muted)]">
+                                Base URL
+                            </label>
                             <input
+                                id="provider-url"
+                                type="url"
                                 value={formBaseUrl}
                                 onChange={(e) => setFormBaseUrl(e.target.value)}
                                 required
                                 className="w-full px-3 py-2 rounded-lg bg-[var(--bg-primary)] border border-[var(--border)] text-sm"
                             />
-                        </label>
-                        <label className="text-xs space-y-1 sm:col-span-2">
-                            <span className="text-[var(--text-muted)]">
-                                API Key (optional; leave blank to keep existing)
-                            </span>
+                        </div>
+                        <div className="text-xs space-y-1 sm:col-span-2">
+                            <label htmlFor="provider-key" className="block text-[var(--text-muted)]">
+                                API Key{" "}
+                                {editingExisting?.has_api_key
+                                    ? "(saved — leave blank to keep existing)"
+                                    : "(optional for local providers)"}
+                            </label>
                             <input
+                                id="provider-key"
                                 type="password"
                                 value={formApiKey}
                                 onChange={(e) => setFormApiKey(e.target.value)}
                                 placeholder="sk-..."
                                 className="w-full px-3 py-2 rounded-lg bg-[var(--bg-primary)] border border-[var(--border)] text-sm"
                             />
-                        </label>
-                        <div className="sm:col-span-2 flex justify-end">
+                        </div>
+                        <div className="sm:col-span-2 flex items-center justify-between">
+                            <label htmlFor="provider-enabled" className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+                                <input
+                                    id="provider-enabled"
+                                    type="checkbox"
+                                    checked={formEnabled}
+                                    onChange={(e) => setFormEnabled(e.target.checked)}
+                                />
+                                Enabled
+                            </label>
                             <button
                                 type="submit"
                                 disabled={saving}
-                                className="px-4 py-2 rounded-lg text-sm font-medium bg-[var(--accent)] text-white hover:opacity-90 disabled:opacity-50"
+                                className="btn-primary px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50"
                             >
                                 {saving ? "Saving…" : "Save Provider"}
                             </button>
