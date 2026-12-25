@@ -73,6 +73,12 @@ dependencies = [
 kimiko = "kimiko.interface.cli:main"
 
 [project.optional-dependencies]
+os = [
+    "keyboard>=0.13.5",
+    "mss>=9.0.0",
+    "pygetwindow>=0.0.9",
+    "pyperclip>=1.9.0",
+]
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.24.0",
