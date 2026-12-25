@@ -36,8 +36,8 @@ COPY src/ src/
 COPY alembic.ini .
 COPY alembic/ alembic/
 
-# Create non-root user
-RUN useradd --create-home kimiko
+# Create non-root user and writable state directory for providers & plugin state
+RUN useradd --create-home kimiko && mkdir -p /var/lib/kimiko && chown kimiko:kimiko /var/lib/kimiko
 USER kimiko
 
 EXPOSE 8000

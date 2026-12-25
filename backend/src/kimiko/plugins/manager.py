@@ -6,6 +6,7 @@ import importlib
 import importlib.util
 import inspect
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -31,9 +32,11 @@ class PluginManager:
 
         self.plugins: dict[str, PluginBase] = {}
         self._plugin_tools: dict[str, list[str]] = {}
-        self.state_file = self.plugin_dir / ".plugin_state.json"
+        env_state = os.environ.get("KIMIKO_PLUGIN_STATE_PATH")
+        self.state_file = Path(env_state) if env_state else self.plugin_dir / ".plugin_state.json"
 
         self.plugin_dir.mkdir(parents=True, exist_ok=True)
+        self.state_file.parent.mkdir(parents=True, exist_ok=True)
         self._disabled: set[str] = self._load_disabled_state()
 
     def _load_disabled_state(self) -> set[str]:
