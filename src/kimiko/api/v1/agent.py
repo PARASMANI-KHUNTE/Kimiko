@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import aclosing
 from typing import Any
 
 import httpx
@@ -14,14 +15,13 @@ from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
 from kimiko.api.deps import get_orchestrator
-from kimiko.api.middleware.auth import require_admin, verify_api_key
+from kimiko.api.middleware.auth import authorize_user_id, require_admin, verify_api_key
 from kimiko.api.middleware.rate_limit import (
     RateLimitManager,
     rate_limit_middleware,
 )
 from kimiko.config import get_settings
 from kimiko.core.orchestrator import RequestOrchestrator
-from kimiko.db.bootstrap import resolve_user_id
 from kimiko.models.schemas import AgentTaskRequest, AgentTaskResponse, Message, Role
 from kimiko.tools.os_bridge import get_os_bridge_headers
 
@@ -56,7 +56,7 @@ async def _prepare_agent_run(
 
     logger.info("agent_task_received", goal=body.goal, session_id=session_id)
 
-    user_id = resolve_user_id(body.user_id)
+    user_id = authorize_user_id(auth, body.user_id)
     await orchestrator.memory.add_message(
         session_id,
         Message(role=Role.USER, content=body.goal),
@@ -65,9 +65,16 @@ async def _prepare_agent_run(
     )
 
     if body.images:
-        body.images = [
-            orchestrator.vision_engine.validate_and_preprocess(img) for img in body.images
-        ]
+        try:
+            body.images = [
+                orchestrator.vision_engine.validate_and_preprocess(img)
+                for img in body.images
+            ]
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid image payload: {exc}",
+            ) from exc
         await orchestrator.scheduler.schedule_vision(
             orchestrator.vision_engine.get_vision_model()
         )
@@ -100,6 +107,8 @@ async def run_agent_task(
         client_id, request_id, session_id, user_id, lc_history = await _prepare_agent_run(
             body, http_request, orchestrator, auth
         )
+        # Reserve at least 1 step before running so concurrent/failing runs cannot bypass limits.
+        await RateLimitManager.record_agent_step(client_id)
         answer, trace = await orchestrator.agent_engine.run(
             goal=body.goal,
             history=lc_history,
@@ -112,7 +121,7 @@ async def run_agent_task(
             request_id=request_id,
             user_id=user_id,
         )
-        for _ in trace:
+        for _ in range(max(0, len(trace) - 1)):
             await RateLimitManager.record_agent_step(client_id)
 
         return AgentTaskResponse(
@@ -136,7 +145,8 @@ async def run_agent_task(
 async def get_tool_activity(
     limit: int = 25,
     orchestrator: RequestOrchestrator = Depends(get_orchestrator),
-    _auth: dict = Depends(verify_api_key),
+    _auth: dict = Depends(require_admin),
+    _rate: None = Depends(rate_limit_middleware),
 ) -> dict[str, Any]:
     """Return recent tool execution audit entries (newest first)."""
     executor = getattr(getattr(orchestrator, "agent_engine", None), "executor", None)
@@ -154,9 +164,18 @@ async def stream_agent_task(
     _rate: None = Depends(rate_limit_middleware),
 ) -> EventSourceResponse:
     """Stream agent thoughts, tool calls, observations, and final answer via SSE."""
-    client_id, request_id, session_id, user_id, lc_history = await _prepare_agent_run(
-        body, http_request, orchestrator, auth
-    )
+    try:
+        client_id, request_id, session_id, user_id, lc_history = await _prepare_agent_run(
+            body, http_request, orchestrator, auth
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("agent_stream_prepare_failed", error=str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to start agent stream: {exc}",
+        ) from exc
 
     disconnect_event = asyncio.Event()
 
@@ -172,27 +191,30 @@ async def stream_agent_task(
     async def event_generator():
         final_answer: str | None = None
         try:
-            async for event in orchestrator.agent_engine.stream(
-                goal=body.goal,
-                history=lc_history,
-                images=body.images,
-                max_steps=body.max_steps,
-            ):
-                if disconnect_event.is_set():
-                    break
+            async with aclosing(
+                orchestrator.agent_engine.stream(
+                    goal=body.goal,
+                    history=lc_history,
+                    images=body.images,
+                    max_steps=body.max_steps,
+                )
+            ) as stream_iter:
+                async for event in stream_iter:
+                    if disconnect_event.is_set():
+                        break
 
-                ev_type = event.get("event")
-                if ev_type == "thought":
-                    await RateLimitManager.record_agent_step(client_id)
-                elif ev_type == "answer":
-                    final_answer = event.get("data", "")
-                    await orchestrator.memory.add_message(
-                        session_id,
-                        Message(role=Role.ASSISTANT, content=final_answer),
-                        request_id=request_id,
-                        user_id=user_id,
-                    )
-                yield {"data": json.dumps(event)}
+                    ev_type = event.get("event")
+                    if ev_type == "thought":
+                        await RateLimitManager.record_agent_step(client_id)
+                    elif ev_type == "answer":
+                        final_answer = event.get("data", "")
+                        await orchestrator.memory.add_message(
+                            session_id,
+                            Message(role=Role.ASSISTANT, content=final_answer),
+                            request_id=request_id,
+                            user_id=user_id,
+                        )
+                    yield {"data": json.dumps(event)}
         except Exception as e:
             logger.error("agent_stream_failed", error=str(e))
             yield {"data": json.dumps({"event": "error", "data": str(e)})}

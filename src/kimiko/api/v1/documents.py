@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import tempfile
@@ -12,10 +13,15 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, s
 
 from kimiko.api.deps import get_orchestrator
 from kimiko.api.middleware.auth import authorize_user_id, verify_api_key
+from kimiko.api.middleware.rate_limit import rate_limit_middleware
 from kimiko.core.orchestrator import RequestOrchestrator
 from kimiko.models.schemas import DocumentIngestResponse
 
-router = APIRouter(prefix="/documents", tags=["documents"])
+router = APIRouter(
+    prefix="/documents",
+    tags=["documents"],
+    dependencies=[Depends(rate_limit_middleware)],
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -40,7 +46,10 @@ async def list_documents(
         return {"documents": docs}
     except Exception as e:
         logger.warning("document_list_failed", error=str(e))
-        return {"documents": []}
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Failed to retrieve documents from storage.",
+        ) from e
 
 
 @router.delete("/{document_name}")
@@ -91,8 +100,12 @@ async def upload_document(
     # The client filename is metadata only. The on-disk path is always
     # server-generated inside the system temp directory.
     document_name = _safe_display_name(file.filename)
-    handle, temp_path = tempfile.mkstemp(prefix="kimiko-upload-", suffix=ext)
-    os.close(handle)
+    def _create_temp_file() -> str:
+        handle, path = tempfile.mkstemp(prefix="kimiko-upload-", suffix=ext)
+        os.close(handle)
+        return path
+
+    temp_path = await asyncio.to_thread(_create_temp_file)
 
     from kimiko.config import get_settings
 
@@ -101,15 +114,21 @@ async def upload_document(
     total_bytes = 0
 
     try:
-        with open(temp_path, "wb") as buffer:
-            while chunk := await file.read(chunk_size):
-                total_bytes += len(chunk)
-                if total_bytes > max_bytes:
-                    raise HTTPException(
-                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                        detail=f"Document too large. Max {max_bytes} bytes.",
-                    )
-                buffer.write(chunk)
+        def _write_chunks(path: str, chunks_list: list[bytes]) -> None:
+            with open(path, "wb") as buffer:
+                for c in chunks_list:
+                    buffer.write(c)
+
+        collected: list[bytes] = []
+        while chunk := await file.read(chunk_size):
+            total_bytes += len(chunk)
+            if total_bytes > max_bytes:
+                raise HTTPException(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    detail=f"Document too large. Max {max_bytes} bytes.",
+                )
+            collected.append(chunk)
+        await asyncio.to_thread(_write_chunks, temp_path, collected)
 
         # Parse tags
         tag_list = [t.strip() for t in tags.split(",") if t.strip()] if tags else []
@@ -145,5 +164,6 @@ async def upload_document(
     finally:
         await file.close()
         # Cleanup
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
+        await asyncio.to_thread(
+            lambda p: os.remove(p) if os.path.exists(p) else None, temp_path
+        )

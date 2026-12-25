@@ -12,11 +12,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kimiko.api.deps import get_db_session, get_orchestrator
 from kimiko.api.middleware.auth import authorize_user_id, verify_api_key
+from kimiko.api.middleware.rate_limit import rate_limit_middleware
 from kimiko.core.orchestrator import RequestOrchestrator
 from kimiko.models.database import User
 from kimiko.models.schemas import MemoryCreate, MemoryResponse, MemorySearchRequest
 
-router = APIRouter(prefix="/memory", tags=["memory"])
+router = APIRouter(
+    prefix="/memory",
+    tags=["memory"],
+    dependencies=[Depends(rate_limit_middleware)],
+)
 
 
 @router.post("", response_model=dict, status_code=status.HTTP_201_CREATED)

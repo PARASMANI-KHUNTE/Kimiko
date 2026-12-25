@@ -117,3 +117,24 @@ def test_user_role_cannot_access_other_tenant_resources(monkeypatch):
 
     monkeypatch.setattr(chat_routes, "ShortTermMemory", FakeStm)
     assert client.get("/chat/history/sess-b").status_code == 403
+
+    # Missing session owner must also be rejected for non-admin callers
+    class MissingOwnerStm:
+        async def get_session_owner(self, session_id):
+            return None
+
+        async def get_messages(self, session_id):
+            return []
+
+    monkeypatch.setattr(chat_routes, "ShortTermMemory", MissingOwnerStm)
+    assert client.get("/chat/history/sess-unknown").status_code == 403
+
+    # Non-admin blocked from global tool activity & cross-tenant agent run
+    assert client.get("/agent/activity").status_code == 403
+    assert (
+        client.post(
+            "/agent/run",
+            json={"goal": "hello world", "user_id": USER_B},
+        ).status_code
+        == 403
+    )

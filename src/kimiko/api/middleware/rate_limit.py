@@ -173,11 +173,17 @@ class RateLimitManager:
 
 
 async def rate_limit_middleware(request: Request) -> None:
-    """FastAPI dependency: enforce per-minute RPM limit keyed by client IP.
+    """FastAPI dependency: enforce per-minute RPM limit keyed by API key hash or IP."""
+    import hashlib
 
-    Derives ``client_id`` from ``request.client.host`` (falling back to
-    ``"unknown"`` when client metadata is absent) and delegates to
-    :meth:`RateLimitManager.check_request_rate`.
-    """
-    client_id = request.client.host if request.client else "unknown"
+    token = request.headers.get("X-API-Key")
+    if not token:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header[7:].strip()
+
+    if token:
+        client_id = f"key:{hashlib.sha256(token.encode('utf-8')).hexdigest()[:16]}"
+    else:
+        client_id = request.client.host if request.client else "unknown"
     await RateLimitManager.check_request_rate(client_id)
