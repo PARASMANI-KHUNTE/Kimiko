@@ -19,7 +19,20 @@ def test_registry_defaults_and_redaction(tmp_path: Path):
     reg = ProviderRegistry(config_path=tmp_path / "providers.json")
     listed = reg.list_providers()
     ids = {p["id"] for p in listed}
-    assert {"ollama", "openai", "anthropic", "gemini"}.issubset(ids)
+    assert {
+        "ollama",
+        "openai",
+        "anthropic",
+        "gemini",
+        "openrouter",
+        "nvidia",
+        "opencode",
+        "groq",
+        "together",
+        "deepseek",
+        "mistral",
+        "lmstudio",
+    }.issubset(ids)
     for item in listed:
         assert "api_key" not in item
 
