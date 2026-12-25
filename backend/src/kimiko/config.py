@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -19,7 +20,10 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(
         env_prefix="KIMIKO_",
-        env_file=".env",
+        env_file=(
+            Path(__file__).resolve().parents[3] / ".env",
+            ".env",
+        ),
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
@@ -103,8 +107,10 @@ class Settings(BaseSettings):
     @field_validator("api_secret_key")
     @classmethod
     def _reject_default_secret_in_production(cls, value: str, info) -> str:
-        if value == "change-me-in-production" and info.data.get("env") == Environment.PRODUCTION:
-            raise ValueError("KIMIKO_API_SECRET_KEY must be set to a unique value in production")
+        if info.data.get("env") == Environment.PRODUCTION and (
+            not value or value.strip() in ("", "change-me-in-production")
+        ):
+            raise ValueError("KIMIKO_API_SECRET_KEY must be set to a unique non-empty value in production")
         return value
 
     @property

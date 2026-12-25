@@ -1,9 +1,25 @@
 # ============================================================
-# Kimiko AI — Docker Compose (Local Development)
+# Kimiko AI — Docker Compose (Local Development & Production)
 # ============================================================
 # Services: API, Redis, PostgreSQL, Qdrant, Ollama, Worker, Web
 # GPU passthrough configured for NVIDIA
 # ============================================================
+
+x-provider-env: &provider-env
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+  OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+  OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+  NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
+  OPENCODE_API_KEY: ${OPENCODE_API_KEY:-}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  GROQ_API_KEY: ${GROQ_API_KEY:-}
+  DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+  TOGETHER_API_KEY: ${TOGETHER_API_KEY:-}
+  MISTRAL_API_KEY: ${MISTRAL_API_KEY:-}
+  KIMIKO_PROVIDER_CONFIG_PATH: /var/lib/kimiko/providers.json
+  KIMIKO_PLUGIN_STATE_PATH: /var/lib/kimiko/plugin_state.json
 
 services:
   # ── Kimiko API ──
@@ -15,19 +31,22 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - KIMIKO_ENV=development
-      - KIMIKO_API_DEBUG=true
-      - KIMIKO_DEBUG_PROMPT=true
-      - KIMIKO_REDIS_URL=redis://redis:6379/0
-      - KIMIKO_CELERY_BROKER_URL=redis://redis:6379/1
-      - KIMIKO_DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-kimiko}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/kimiko
-      - KIMIKO_QDRANT_URL=http://qdrant:6333
+      <<: *provider-env
+      KIMIKO_ENV: ${KIMIKO_ENV:-development}
+      KIMIKO_API_DEBUG: ${KIMIKO_API_DEBUG:-true}
+      KIMIKO_DEBUG_PROMPT: ${KIMIKO_DEBUG_PROMPT:-false}
+      KIMIKO_REDIS_URL: redis://redis:6379/0
+      KIMIKO_CELERY_BROKER_URL: redis://redis:6379/1
+      KIMIKO_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-kimiko}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/kimiko
+      KIMIKO_QDRANT_URL: http://qdrant:6333
       # Call the Ollama instance running on the host, not the opt-in container.
       # Override with KIMIKO_DOCKER_OLLAMA_BASE_URL when Ollama lives elsewhere.
-      - KIMIKO_OLLAMA_BASE_URL=${KIMIKO_DOCKER_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
-      - KIMIKO_DEFAULT_MODEL=${KIMIKO_DEFAULT_MODEL:-qwen3.5:4b}
-      - KIMIKO_EMBEDDING_MODEL=${KIMIKO_EMBEDDING_MODEL:-embeddinggemma-2:270m}
-      - KIMIKO_API_SECRET_KEY=${KIMIKO_API_SECRET_KEY:-}
+      KIMIKO_OLLAMA_BASE_URL: ${KIMIKO_DOCKER_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      KIMIKO_DEFAULT_MODEL: ${KIMIKO_DEFAULT_MODEL:-qwen3.5:4b}
+      KIMIKO_EMBEDDING_MODEL: ${KIMIKO_EMBEDDING_MODEL:-embeddinggemma-2:270m}
+      KIMIKO_API_SECRET_KEY: ${KIMIKO_API_SECRET_KEY:-change-me-in-production}
+    volumes:
+      - kimiko-state:/var/lib/kimiko
     # host.docker.internal is automatic on Docker Desktop; this also covers
     # Linux hosts where it must be mapped explicitly.
     extra_hosts:
@@ -38,7 +57,7 @@ services:
       postgres:
         condition: service_healthy
       qdrant:
-        condition: service_started
+        condition: service_healthy
       kimiko-migrate:
         condition: service_completed_successfully
     networks:
@@ -95,15 +114,16 @@ services:
       - qdrant-data:/qdrant/storage
     environment:
       QDRANT__SERVICE__GRPC_PORT: 6334
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     networks:
       - kimiko-net
     restart: unless-stopped
 
   # ── Ollama (optional, opt-in) ──
-  # The default stack uses the Ollama installation on the host (usually with
-  # GPU already configured). Enable this service only if you want a container
-  # bundled with the stack:
-  #   docker compose --profile docker-ollama up -d
   ollama:
     image: ollama/ollama:latest
     container_name: kimiko-ollama
@@ -131,9 +151,9 @@ services:
     container_name: kimiko-migrate
     command: python -m alembic upgrade head
     environment:
-      - KIMIKO_ENV=${KIMIKO_ENV:-development}
-      - KIMIKO_DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-kimiko}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/kimiko
-      - KIMIKO_API_SECRET_KEY=${KIMIKO_API_SECRET_KEY:-}
+      KIMIKO_ENV: ${KIMIKO_ENV:-development}
+      KIMIKO_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-kimiko}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/kimiko
+      KIMIKO_API_SECRET_KEY: ${KIMIKO_API_SECRET_KEY:-change-me-in-production}
     depends_on:
       postgres:
         condition: service_healthy
@@ -152,15 +172,18 @@ services:
     command: >
       python -m celery -A kimiko.workers worker --loglevel=info --concurrency=2
     environment:
-      - KIMIKO_ENV=${KIMIKO_ENV:-development}
-      - KIMIKO_REDIS_URL=redis://redis:6379/0
-      - KIMIKO_CELERY_BROKER_URL=redis://redis:6379/1
-      - KIMIKO_DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-kimiko}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/kimiko
-      - KIMIKO_QDRANT_URL=http://qdrant:6333
-      - KIMIKO_OLLAMA_BASE_URL=${KIMIKO_DOCKER_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
-      - KIMIKO_DEFAULT_MODEL=${KIMIKO_DEFAULT_MODEL:-qwen3.5:4b}
-      - KIMIKO_EMBEDDING_MODEL=${KIMIKO_EMBEDDING_MODEL:-embeddinggemma-2:270m}
-      - KIMIKO_API_SECRET_KEY=${KIMIKO_API_SECRET_KEY:-}
+      <<: *provider-env
+      KIMIKO_ENV: ${KIMIKO_ENV:-development}
+      KIMIKO_REDIS_URL: redis://redis:6379/0
+      KIMIKO_CELERY_BROKER_URL: redis://redis:6379/1
+      KIMIKO_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-kimiko}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/kimiko
+      KIMIKO_QDRANT_URL: http://qdrant:6333
+      KIMIKO_OLLAMA_BASE_URL: ${KIMIKO_DOCKER_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      KIMIKO_DEFAULT_MODEL: ${KIMIKO_DEFAULT_MODEL:-qwen3.5:4b}
+      KIMIKO_EMBEDDING_MODEL: ${KIMIKO_EMBEDDING_MODEL:-embeddinggemma-2:270m}
+      KIMIKO_API_SECRET_KEY: ${KIMIKO_API_SECRET_KEY:-change-me-in-production}
+    volumes:
+      - kimiko-state:/var/lib/kimiko
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -169,7 +192,7 @@ services:
       postgres:
         condition: service_healthy
       qdrant:
-        condition: service_started
+        condition: service_healthy
       kimiko-migrate:
         condition: service_completed_successfully
     # The image healthcheck probes the HTTP API, which a Celery worker does not
@@ -190,8 +213,8 @@ services:
     ports:
       - "3000:3000"
     environment:
-      - KIMIKO_API_URL=http://kimiko-api:8000
-      - KIMIKO_API_KEY=${KIMIKO_API_KEY:-}
+      KIMIKO_API_URL: http://kimiko-api:8000
+      KIMIKO_API_KEY: ${KIMIKO_API_KEY:-${KIMIKO_API_SECRET_KEY:-change-me-in-production}}
     depends_on:
       kimiko-api:
         condition: service_healthy
@@ -208,3 +231,4 @@ volumes:
   postgres-data:
   qdrant-data:
   ollama-data:
+  kimiko-state:

@@ -30,9 +30,10 @@ def test_docker_compose_postgres_worker_and_migrations():
     assert compose.count("container_name: kimiko-web") == 1
 
     worker_section = compose.split("kimiko-worker:", 1)[1].split("kimiko-web:", 1)[0]
-    assert "KIMIKO_API_SECRET_KEY=${KIMIKO_API_SECRET_KEY:-}" in worker_section
+    assert "KIMIKO_API_SECRET_KEY:" in worker_section
     assert "qdrant:" in worker_section
     assert "kimiko-migrate:" in worker_section
+    assert "kimiko-state:/var/lib/kimiko" in worker_section
 
 
 def test_docker_compose_is_valid_yaml():
