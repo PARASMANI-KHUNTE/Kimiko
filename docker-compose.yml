@@ -19,6 +19,7 @@ x-provider-env: &provider-env
   TOGETHER_API_KEY: ${TOGETHER_API_KEY:-}
   MISTRAL_API_KEY: ${MISTRAL_API_KEY:-}
   KIMIKO_PROVIDER_CONFIG_PATH: /var/lib/kimiko/providers.json
+  KIMIKO_MCP_CONFIG_PATH: /var/lib/kimiko/mcp_servers.json
   KIMIKO_PLUGIN_STATE_PATH: /var/lib/kimiko/plugin_state.json
 
 services:
