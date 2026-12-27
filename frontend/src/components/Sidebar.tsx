@@ -4,23 +4,11 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { checkHealth } from "@/lib/api";
+import { getEnabledFeatures, getMobileFeatures } from "@/lib/features";
 import ThemeToggle from "@/components/ThemeToggle";
 
-type NavItem = {
-    href: string;
-    icon: string;
-    label: string;
-};
-
-const navItems: NavItem[] = [
-    { href: "/", icon: "💬", label: "Chat" },
-    { href: "/agent", icon: "🤖", label: "Agent" },
-    { href: "/memory", icon: "🧠", label: "Memory" },
-    { href: "/plugins", icon: "🔌", label: "Plugins" },
-    { href: "/mcp", icon: "🧰", label: "MCP Servers" },
-    { href: "/providers", icon: "⚡", label: "Providers" },
-    { href: "/metrics", icon: "📊", label: "Metrics" },
-];
+const navItems = getEnabledFeatures();
+const mobileNavItems = getMobileFeatures();
 
 export default function Sidebar() {
     const pathname = usePathname();
@@ -86,7 +74,7 @@ export default function Sidebar() {
                 aria-label="Primary"
                 className="md:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-[var(--bg-secondary)]/95 backdrop-blur border-t border-[var(--border)] flex items-stretch"
             >
-                {navItems.map((item) => {
+                {mobileNavItems.map((item) => {
                     const isActive = pathname === item.href;
                     return (
                         <Link
