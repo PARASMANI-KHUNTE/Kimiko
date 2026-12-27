@@ -1,5 +1,7 @@
+import { JSON_HEADERS, describeError, fetchWithTimeout } from "./http";
+import { readSsePayloads, streamSseEvents } from "./sse";
+
 const API_BASE = ""; // Always use relative paths for the server-side proxy
-const JSON_HEADERS = { "Content-Type": "application/json" };
 
 export interface ChatResponse {
     id: string;
@@ -91,53 +93,7 @@ export interface ToolActivityEntry {
     error_preview?: string | null;
 }
 
-/** Read a useful error message out of a failed response. */
-async function describeError(resp: Response): Promise<string> {
-    try {
-        const data = await resp.json();
-        if (typeof data?.detail === "string") return data.detail;
-        if (Array.isArray(data?.detail)) {
-            const msgs = data.detail
-                .map((item: { loc?: unknown[]; msg?: string }) => {
-                    const loc = Array.isArray(item?.loc) ? item.loc.join(".") : "";
-                    return loc && item?.msg ? `${loc}: ${item.msg}` : item?.msg;
-                })
-                .filter(Boolean);
-            if (msgs.length > 0) return msgs.join("; ");
-        }
-        if (typeof data?.message === "string") return data.message;
-    } catch {
-        // Fall through to the status line below.
-    }
-    return `Request failed (${resp.status} ${resp.statusText})`;
-}
-
-/**
- * Fetch with an optional timeout. A caller-provided signal still wins, so
- * cancellation (e.g. "Stop generating") keeps working.
- */
-async function fetchWithTimeout(
-    input: RequestInfo | URL,
-    init: RequestInit = {},
-    timeoutMs = 15_000
-): Promise<Response> {
-    const controller = new AbortController();
-    const external = init.signal;
-    const onAbort = () => controller.abort();
-    if (external?.aborted) {
-        controller.abort();
-    } else {
-        external?.addEventListener("abort", onAbort);
-    }
-
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-        return await fetch(input, { ...init, signal: controller.signal });
-    } finally {
-        clearTimeout(timer);
-        external?.removeEventListener("abort", onAbort);
-    }
-}
+/** Parse one SSE event block (the text between blank lines). */
 
 export async function sendChat(
     message: string,
@@ -378,55 +334,6 @@ function parseSsePayload(payload: string): ParsedSse {
     }
 }
 
-async function* readSsePayloads(resp: Response): AsyncGenerator<string> {
-    if (!resp.body) return;
-
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    const extractPayloads = (raw: string): string[] => {
-        const dataLines = raw
-            .split("\n")
-            .filter((line) => line.startsWith("data:"))
-            .map((line) => line.slice(5).replace(/^ /, ""));
-        if (dataLines.length === 0) return [];
-        const payload = dataLines.join("\n").trim();
-        return payload ? [payload] : [];
-    };
-
-    try {
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-
-            buffer += decoder.decode(value, { stream: true });
-            // Normalise CRLF so a single separator check covers both styles.
-            buffer = buffer.replace(/\r\n/g, "\n");
-
-            let boundary = buffer.indexOf("\n\n");
-            while (boundary !== -1) {
-                const raw = buffer.slice(0, boundary);
-                buffer = buffer.slice(boundary + 2);
-                for (const payload of extractPayloads(raw)) {
-                    yield payload;
-                }
-                boundary = buffer.indexOf("\n\n");
-            }
-        }
-
-        // Flush whichever bytes are still pending in the decoder.
-        buffer += decoder.decode();
-        if (buffer.trim()) {
-            for (const payload of extractPayloads(buffer)) {
-                yield payload;
-            }
-        }
-    } finally {
-        reader.releaseLock();
-    }
-}
-
 export async function* streamChat(
     message: string,
     model: string = "qwen3.5:4b",
@@ -528,47 +435,18 @@ export async function streamAgent(
     signal?: AbortSignal,
     options?: { sessionId?: string; images?: string[] }
 ): Promise<void> {
-    const resp = await fetch(`${API_BASE}/api/v1/agent/stream`, {
-        method: "POST",
-        headers: JSON_HEADERS,
-        body: JSON.stringify({
+    return streamSseEvents<AgentStreamEvent>(
+        `${API_BASE}/api/v1/agent/stream`,
+        {
             goal,
             max_steps: maxSteps,
             ...(options?.sessionId ? { session_id: options.sessionId } : {}),
             ...(options?.images && options.images.length > 0 ? { images: options.images } : {}),
-        }),
+        },
+        onEvent,
         signal,
-    });
-
-    if (!resp.ok) throw new Error(await describeError(resp));
-
-    let sawDone = false;
-    for await (const payload of readSsePayloads(resp)) {
-        if (payload === "[DONE]") {
-            sawDone = true;
-            onEvent({ event: "done" });
-            return;
-        }
-        let obj: AgentStreamEvent;
-        try {
-            obj = JSON.parse(payload) as AgentStreamEvent;
-        } catch {
-            continue;
-        }
-        if (obj?.event === "error") {
-            throw new Error(typeof obj.data === "string" ? obj.data : "Agent stream error");
-        }
-        if (obj?.event) {
-            onEvent(obj);
-            if (obj.event === "done") {
-                sawDone = true;
-                return;
-            }
-        }
-    }
-    if (!sawDone && !signal?.aborted) {
-        throw new Error("Agent stream ended unexpectedly before completion.");
-    }
+        "Agent stream"
+    );
 }
 
 export interface SwarmSubtaskPlan {
@@ -612,49 +490,20 @@ export async function streamSwarm(
     onEvent: (event: SwarmStreamEvent) => void,
     signal?: AbortSignal
 ): Promise<void> {
-    const resp = await fetch(`${API_BASE}/api/v1/agent/swarm/stream`, {
-        method: "POST",
-        headers: JSON_HEADERS,
-        body: JSON.stringify({
+    return streamSseEvents<SwarmStreamEvent>(
+        `${API_BASE}/api/v1/agent/swarm/stream`,
+        {
             goal,
             max_steps: options.maxSteps ?? 4,
             max_subtasks: options.maxSubtasks ?? 5,
             verify: options.verify ?? false,
             ...(options.sessionId ? { session_id: options.sessionId } : {}),
             ...(options.images && options.images.length > 0 ? { images: options.images } : {}),
-        }),
+        },
+        onEvent,
         signal,
-    });
-
-    if (!resp.ok) throw new Error(await describeError(resp));
-
-    let sawDone = false;
-    for await (const payload of readSsePayloads(resp)) {
-        if (payload === "[DONE]") {
-            sawDone = true;
-            onEvent({ event: "done" });
-            return;
-        }
-        let obj: SwarmStreamEvent;
-        try {
-            obj = JSON.parse(payload) as SwarmStreamEvent;
-        } catch {
-            continue;
-        }
-        if (obj?.event === "error") {
-            throw new Error(typeof obj.data === "string" ? obj.data : "Swarm stream error");
-        }
-        if (obj?.event) {
-            onEvent(obj);
-            if (obj.event === "done") {
-                sawDone = true;
-                return;
-            }
-        }
-    }
-    if (!sawDone && !signal?.aborted) {
-        throw new Error("Swarm stream ended unexpectedly before completion.");
-    }
+        "Swarm stream"
+    );
 }
 
 export async function transcribeAudio(audioBlob: Blob): Promise<string> {
