@@ -62,7 +62,7 @@ class StreamingEngine:
                 # Backpressure: check if client disconnected
                 if check_disconnected is not None and check_disconnected.is_set():
                     logger.info("stream_client_disconnected", tokens_sent=token_count)
-                    break
+                    return
 
                 yield {
                     "data": '{"event":"token","data":'

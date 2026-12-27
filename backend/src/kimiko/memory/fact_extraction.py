@@ -88,13 +88,12 @@ class FactExtractionService:
             # Basic JSON extraction from markdown if necessary
             if "```json" in content:
                 content = content.split("```json")[1].split("```")[0].strip()
+                facts_data = json.loads(content)
             elif "[" in content:
-                # Attempt to find the first [ and last ]
                 start = content.find("[")
-                end = content.rfind("]") + 1
-                content = content[start:end]
-
-            facts_data = json.loads(content)
+                facts_data, _ = json.JSONDecoder().raw_decode(content[start:])
+            else:
+                facts_data = json.loads(content)
             return [ExtractedFact(**f) for f in facts_data]
 
         except Exception as e:

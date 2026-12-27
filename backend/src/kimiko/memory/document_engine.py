@@ -136,6 +136,9 @@ class DocumentEngine:
             chunk = text[start:end]
             chunks.append(chunk)
 
+            if end >= text_len:
+                break
+
             # Move start forward but subtract overlap
             start += (self.chunk_size - self.chunk_overlap)
 

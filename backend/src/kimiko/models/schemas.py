@@ -87,6 +87,7 @@ class ChatRequest(BaseModel):
 
 class ChatResponse(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    session_id: str | None = None
     message: Message
     model: str
     intent: str | None = None

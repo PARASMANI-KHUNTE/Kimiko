@@ -150,7 +150,6 @@ class RetrievalEngine:
         if source == "semantic" and semantic_score is not None:
             return float(semantic_score) >= 0.35 or score >= default_threshold
         return score >= default_threshold
-        return score >= default_threshold
 
     @staticmethod
     def _score(item: dict) -> float:
