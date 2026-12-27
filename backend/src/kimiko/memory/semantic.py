@@ -140,10 +140,12 @@ class SemanticMemory:
                 )
             )
 
-        await qdrant.upsert(
-            collection_name=settings.qdrant_collection,
-            points=points,
-        )
+        batch_size = 256
+        for i in range(0, len(points), batch_size):
+            await qdrant.upsert(
+                collection_name=settings.qdrant_collection,
+                points=points[i : i + batch_size],
+            )
 
         logger.info(
             "semantic_memory_batch_indexed",
@@ -261,7 +263,9 @@ class SemanticMemory:
 
     async def list_documents(self, user_id: str) -> list[dict]:
         """Aggregate indexed document chunks per document name for a user."""
-        records = await self._scroll_user_documents(user_id=user_id, with_payload=True)
+        records = await self._scroll_user_documents(
+            user_id=user_id, with_payload=["source", "tags", "timestamp"]
+        )
         grouped: dict[str, dict] = {}
         for point in records:
             payload = point.payload or {}

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 
 import structlog
 from redis.exceptions import RedisError
@@ -54,7 +54,7 @@ class ShortTermMemory:
             "role": message.role.value if hasattr(message.role, "value") else message.role,
             "content": message.content,
             "images": message.images or [],
-            "timestamp": (message.timestamp or datetime.utcnow()).isoformat(),
+            "timestamp": (message.timestamp or datetime.now(UTC)).isoformat(),
         }
 
         pipe = redis.pipeline(transaction=False)
@@ -76,13 +76,14 @@ class ShortTermMemory:
             return owner.decode("utf-8")
         return owner
 
-    async def get_messages(self, session_id: str) -> list[Message]:
-        """Retrieve all messages for a session."""
+    async def get_messages(self, session_id: str, limit: int = 200) -> list[Message]:
+        """Retrieve recent messages for a session (bounded to prevent unbounded Redis reads)."""
         redis = get_redis()
         key = self._messages_key(session_id)
+        start = -limit if limit > 0 else 0
 
         with MEMORY_RETRIEVAL_DURATION.labels(memory_type="short_term").time():
-            raw_messages = await redis.lrange(key, 0, -1)
+            raw_messages = await redis.lrange(key, start, -1)
 
         messages = []
         for raw in raw_messages:
@@ -144,6 +145,7 @@ class ShortTermMemory:
         await redis.delete(
             self._messages_key(session_id),
             self._summary_key(session_id),
+            self._owner_key(session_id),
         )
         logger.info("session_cleared", session_id=session_id)
 

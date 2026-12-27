@@ -6,7 +6,7 @@ memory with memory promotion logic (Fix #4 review round 2).
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -90,7 +90,7 @@ class MemoryManager:
             created_ts = (
                 memory.created_at.timestamp()
                 if getattr(memory, "created_at", None) is not None
-                else datetime.utcnow().timestamp()
+                else datetime.now(UTC).timestamp()
             )
             vector_id = await self.semantic.index(
                 text=text,
@@ -135,7 +135,7 @@ class MemoryManager:
                 "tags": m.tags or [],
                 "memory_type": m.memory_type,
                 "importance": m.importance,
-                "created_at": m.created_at if m.created_at else datetime.utcnow(),
+                "created_at": m.created_at if m.created_at else datetime.now(UTC),
             }
             for m in memories
         ]
