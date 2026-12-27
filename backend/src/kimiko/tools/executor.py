@@ -13,6 +13,8 @@ from typing import Any
 import structlog
 from pydantic import ValidationError
 
+from kimiko.contracts import PerfRecorderProtocol
+from kimiko.core.paths import is_path_within_roots
 from kimiko.tools.base import BaseTool
 
 logger = structlog.get_logger(__name__)
@@ -47,7 +49,7 @@ class ToolExecutor:
         max_output_tokens: int = 4000,
         timeout: float = 30.0,
         audit_recorder: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
-        perf_recorder: Callable[..., None] | None = None,
+        perf_recorder: PerfRecorderProtocol | None = None,
     ) -> None:
         self.allowed_paths = [
             os.path.realpath(path) for path in (allowed_paths or [])
@@ -97,9 +99,11 @@ class ToolExecutor:
         redacted_args = redact_tool_args(kwargs)
         start_time = time.time()
 
+        exec_kwargs = kwargs
         if tool.args_schema:
             try:
-                tool.args_schema(**kwargs)
+                validated = tool.args_schema(**kwargs)
+                exec_kwargs = validated.model_dump()
             except ValidationError as e:
                 duration_ms = (time.time() - start_time) * 1000
                 logger.warning("tool_validation_failed", tool=tool_name, error=str(e))
@@ -117,7 +121,7 @@ class ToolExecutor:
 
             effective_timeout = getattr(tool, "timeout", None) or self.timeout
             async with asyncio.timeout(effective_timeout):
-                observation = await tool.run(**kwargs)
+                observation = await tool.run(**exec_kwargs)
 
             duration = time.time() - start_time
 
@@ -164,15 +168,4 @@ class ToolExecutor:
 
     def is_path_safe(self, path: str) -> bool:
         """Security helper: verify if a file path is within allowed sandboxed dirs."""
-        if not self.allowed_paths:
-            return False
-
-        real_path = os.path.normcase(os.path.realpath(path))
-        for allowed in self.allowed_paths:
-            norm_allowed = os.path.normcase(allowed)
-            try:
-                if os.path.commonpath([real_path, norm_allowed]) == norm_allowed:
-                    return True
-            except ValueError:
-                continue
-        return False
+        return is_path_within_roots(path, self.allowed_paths)

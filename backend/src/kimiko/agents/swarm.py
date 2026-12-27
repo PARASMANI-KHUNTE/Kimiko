@@ -292,7 +292,7 @@ class SwarmOrchestrator:
             max_observation_tokens=self.context_manager.max_observation_tokens,
         )
         worker_engine = AgentEngine(
-            tool_registry=scoped_registry,  # type: ignore[arg-type]
+            tool_registry=scoped_registry,
             executor=self.executor,
             max_steps=min(max_steps_per_task or role_spec.max_steps, role_spec.max_steps),
             context_manager=worker_cm,

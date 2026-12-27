@@ -8,33 +8,13 @@ from sqlalchemy import text
 from starlette.responses import Response
 
 from kimiko import __version__
-from kimiko.api.v1 import (
-    agent,
-    analytics,
-    audio,
-    chat,
-    documents,
-    mcp,
-    memory,
-    models,
-    plugins,
-    providers,
-)
+from kimiko.features import mount_feature_routers
 from kimiko.memory.short_term import ShortTermMemory
 from kimiko.models.schemas import HealthResponse
 
-# ── v1 Router ──
+# ── v1 Router (declaratively mounted via feature manifest) ──
 v1_router = APIRouter(prefix="/v1")
-v1_router.include_router(chat.router)
-v1_router.include_router(memory.router)
-v1_router.include_router(models.router)
-v1_router.include_router(agent.router)
-v1_router.include_router(documents.router)
-v1_router.include_router(audio.router)
-v1_router.include_router(plugins.router)
-v1_router.include_router(providers.router)
-v1_router.include_router(mcp.router)
-v1_router.include_router(analytics.router)
+mount_feature_routers(v1_router)
 
 # ── Root Router ──
 root_router = APIRouter()

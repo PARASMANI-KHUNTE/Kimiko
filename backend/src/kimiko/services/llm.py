@@ -442,10 +442,10 @@ class DynamicLLMService(BaseLLMService):
             return await self._ollama.model_info(model)
         return {"name": registry.resolve_model(model), "provider": cfg.id, "type": cfg.type}
 
-    def is_model_loaded(self, model: str) -> bool:
+    async def is_model_loaded(self, model: str) -> bool:
         _, cfg = self._active_cfg()
         if cfg.type == "ollama":
-            return self._ollama.is_model_loaded(model)
+            return await self._ollama.is_model_loaded(model)
         return True
 
     async def health_check(self) -> bool:

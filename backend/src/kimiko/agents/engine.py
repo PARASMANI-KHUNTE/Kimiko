@@ -14,9 +14,9 @@ from langgraph.graph import END, StateGraph
 from kimiko.agents.context import AgentContextManager
 from kimiko.agents.prompts import REACT_SYSTEM_PROMPT, TOOL_TEMPLATE
 from kimiko.agents.state import AgentState
+from kimiko.contracts import ToolRegistryProtocol
 from kimiko.services.llm import get_llm_service
 from kimiko.tools.executor import ToolExecutor
-from kimiko.tools.registry import ToolRegistry
 
 logger = structlog.get_logger(__name__)
 
@@ -26,7 +26,7 @@ class AgentEngine:
 
     def __init__(
         self,
-        tool_registry: ToolRegistry,
+        tool_registry: ToolRegistryProtocol,
         executor: ToolExecutor | None = None,
         max_steps: int = 5,
         context_manager: AgentContextManager | None = None,
@@ -37,7 +37,7 @@ class AgentEngine:
         self.context_manager = context_manager or AgentContextManager()
         self._graph = self._build_graph()
 
-    def _build_graph(self) -> StateGraph:
+    def _build_graph(self) -> Any:
         """Build the LangGraph state machine."""
         workflow = StateGraph(AgentState)
 
@@ -343,7 +343,8 @@ class AgentEngine:
 
     @staticmethod
     def _extract_answer(messages: list[BaseMessage]) -> str:
-        last_msg = messages[-1].content if messages else ""
+        raw = messages[-1].content if messages else ""
+        last_msg = raw if isinstance(raw, str) else str(raw)
         if "Final Answer:" in last_msg:
             return last_msg.split("Final Answer:")[-1].strip()
         return last_msg

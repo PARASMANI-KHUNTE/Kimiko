@@ -13,6 +13,7 @@ from typing import Any
 
 import structlog
 
+from kimiko.config import get_settings
 from kimiko.plugins.base import PluginBase
 from kimiko.plugins.perf import PluginPerfTracker
 from kimiko.tools.registry import ToolRegistry
@@ -33,7 +34,7 @@ class PluginManager:
 
         self.plugins: dict[str, PluginBase] = {}
         self._plugin_tools: dict[str, list[str]] = {}
-        env_state = os.environ.get("KIMIKO_PLUGIN_STATE_PATH")
+        env_state = get_settings().plugin_state_path or os.environ.get("KIMIKO_PLUGIN_STATE_PATH")
         self.state_file = Path(env_state) if env_state else self.plugin_dir / ".plugin_state.json"
 
         self.plugin_dir.mkdir(parents=True, exist_ok=True)
@@ -136,13 +137,13 @@ class PluginManager:
         name = module_name or file_path.stem
 
         try:
-            spec = importlib.util.spec_from_file_location(name, file_path)
+            spec = importlib.util.spec_from_file_location(f"kimiko_plugin.{name}", file_path)
             if not spec or not spec.loader:
                 logger.error("plugin_load_failed_no_spec", file=str(file_path))
                 return
 
             module = importlib.util.module_from_spec(spec)
-            sys.modules[name] = module
+            sys.modules[spec.name] = module
             spec.loader.exec_module(module)
 
             for attr_name in dir(module):
@@ -153,16 +154,20 @@ class PluginManager:
                         plugin_instance.initialize()
                         self.plugins[plugin_instance.name] = plugin_instance
                         prefix = f"{plugin_instance.name}."
+                        raw_tools = plugin_instance.get_tools()
                         tool_names = [
                             t.name if t.name.startswith(prefix) else f"{prefix}{t.name}"
-                            for t in plugin_instance.get_tools()
+                            for t in raw_tools
                         ]
                         self._plugin_tools[plugin_instance.name] = tool_names
 
                         if plugin_instance.name in self._disabled:
                             logger.info("plugin_loaded_disabled", name=plugin_instance.name)
                         else:
-                            self._register_plugin_tools(plugin_instance)
+                            for tool in raw_tools:
+                                if not tool.name.startswith(prefix):
+                                    tool.name = f"{prefix}{tool.name}"
+                                self.registry.register(tool)
                             logger.info(
                                 "plugin_loaded",
                                 name=plugin_instance.name,

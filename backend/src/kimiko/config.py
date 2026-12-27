@@ -123,6 +123,15 @@ class Settings(BaseSettings):
     analytics_consent: bool = False  # opt-in anonymous usage analytics only
     language: str = "en"  # default i18n locale
 
+    # ── Modular Feature Flags ──
+    enable_voice: bool = True
+    enable_plugins: bool = True
+    enable_mcp: bool = True
+    enable_analytics: bool = True
+    enable_swarm: bool = True
+    enable_os_tools: bool = True
+    plugin_state_path: str | None = None
+
     @field_validator("auto_create_schema")
     @classmethod
     def _disable_auto_create_schema_in_production(cls, value: bool, info) -> bool:

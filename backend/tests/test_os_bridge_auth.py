@@ -424,3 +424,38 @@ def test_bridge_multi_action_queue_preserves_concurrent_actions(bridge, monkeypa
     assert c2.status == 200
     assert executed == ["echo one", "echo two"]
     assert bridge.STATE["pending_action"] is None
+
+
+def test_bridge_approval_status_allows_agent_token_without_secret(bridge, monkeypatch):
+    monkeypatch.setattr(bridge, "AGENT_TOKEN", "agent-only-token")
+    monkeypatch.setattr(bridge, "UI_TOKEN", "ui-only-token")
+
+    q = make_handler(
+        bridge,
+        "/terminal/run",
+        body={"command": "echo hi"},
+        headers={"X-Kimiko-Bridge-Token": "agent-only-token"},
+    )
+    q.do_POST()
+    aid = response(q)["action_id"]
+
+    # Agent cannot read /approval/pending
+    pending = make_handler(
+        bridge,
+        "/approval/pending",
+        headers={"X-Kimiko-Bridge-Token": "agent-only-token"},
+    )
+    pending.do_GET()
+    assert pending.status == 403
+
+    # Agent CAN poll non-secret /approval/status/{aid}
+    status_resp = make_handler(
+        bridge,
+        f"/approval/status/{aid}",
+        headers={"X-Kimiko-Bridge-Token": "agent-only-token"},
+    )
+    status_resp.do_GET()
+    assert status_resp.status == 200
+    data = response(status_resp)
+    assert data == {"action_id": aid, "status": "pending"}
+    assert "confirm_token" not in data
