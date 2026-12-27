@@ -2,6 +2,7 @@
 
 @layer base {
   :root {
+    color-scheme: dark;
     /* Modern Dark Palette */
     --bg-primary: #0a0b0f;
     --bg-secondary: #111318;
@@ -18,6 +19,25 @@
     --success: #10b981;
     --error: #ef4444;
     --warning: #f59e0b;
+  }
+
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg-primary: #f7f8fa;
+    --bg-secondary: #ffffff;
+    --bg-card: #ffffff;
+    --bg-elevated: #eef0f4;
+    --text-primary: #111827;
+    --text-secondary: #374151;
+    --text-muted: #6b7280;
+    --accent: #d97706;
+    --accent-hover: #b45309;
+    --accent-muted: #d9770622;
+    --border: #e5e7eb;
+    --border-strong: #d1d5db;
+    --success: #059669;
+    --error: #dc2626;
+    --warning: #d97706;
   }
 }
 

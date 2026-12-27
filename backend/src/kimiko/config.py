@@ -119,6 +119,10 @@ class Settings(BaseSettings):
     context_safety_margin: float = 0.95  # fraction of context window before truncation
     compression_min_bytes: int = 2048  # threshold before gzip compression applies
 
+    # ── Privacy & Localization ──
+    analytics_consent: bool = False  # opt-in anonymous usage analytics only
+    language: str = "en"  # default i18n locale
+
     @field_validator("auto_create_schema")
     @classmethod
     def _disable_auto_create_schema_in_production(cls, value: bool, info) -> bool:

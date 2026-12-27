@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { checkHealth } from "@/lib/api";
+import ThemeToggle from "@/components/ThemeToggle";
 
 type NavItem = {
     href: string;
@@ -42,6 +43,7 @@ export default function Sidebar() {
                         </h1>
                         <p className="text-[11px] text-[var(--text-muted)]">Local AI assistant</p>
                     </div>
+                    <ThemeToggle />
                 </div>
 
                 {/* Navigation */}
