@@ -56,7 +56,7 @@ def test_production_rejects_the_default_master_key(monkeypatch):
     monkeypatch.setenv("KIMIKO_API_SECRET_KEY", "change-me-in-production")
     get_settings.cache_clear()
     try:
-        with pytest.raises(ValidationError, match="unique value"):
+        with pytest.raises(ValidationError, match="unique non-empty value"):
             get_settings()
     finally:
         get_settings.cache_clear()
