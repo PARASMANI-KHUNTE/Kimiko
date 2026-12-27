@@ -133,10 +133,17 @@ class ContextBuilder:
             )
             sections.append(summary_text)
 
-        # 4. Conversation history
+        # 4. Conversation history (cap message window tighter in low-VRAM mode)
         if conversation_history:
+            vram_mode = getattr(get_settings().vram_mode, "value", str(get_settings().vram_mode)).lower()
+            max_history_msgs = 6 if vram_mode == "low" else 8
+            history_slice = (
+                conversation_history[-max_history_msgs:]
+                if len(conversation_history) > max_history_msgs
+                else conversation_history
+            )
             truncated_history = self.token_manager.truncate_messages(
-                conversation_history, budget.get("history", 1500)
+                history_slice, budget.get("history", 1500)
             )
             history_section = self._build_history_section(truncated_history)
             if history_section:
