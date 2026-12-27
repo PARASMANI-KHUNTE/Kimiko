@@ -124,7 +124,11 @@ async function fetchWithTimeout(
     const controller = new AbortController();
     const external = init.signal;
     const onAbort = () => controller.abort();
-    external?.addEventListener("abort", onAbort);
+    if (external?.aborted) {
+        controller.abort();
+    } else {
+        external?.addEventListener("abort", onAbort);
+    }
 
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -444,11 +448,18 @@ export async function* streamChat(
 
     if (!resp.ok) throw new Error(await describeError(resp));
 
+    let sawDone = false;
     for await (const payload of readSsePayloads(resp)) {
         const event = parseSsePayload(payload);
-        if (event && "done" in event) return;
+        if (event && "done" in event) {
+            sawDone = true;
+            return;
+        }
         if (event && "error" in event) throw new Error(event.error);
         if (event && "token" in event) yield event.token;
+    }
+    if (!sawDone && !signal?.aborted) {
+        throw new Error("Stream ended unexpectedly before completion.");
     }
 }
 
@@ -456,7 +467,7 @@ export async function getMetrics(): Promise<Record<string, number>> {
     // The dashboard page itself lives at /metrics, so the proxy exposes the
     // Prometheus scrape endpoint at /api/metrics instead.
     const resp = await fetchWithTimeout(`${API_BASE}/api/metrics`);
-    if (!resp.ok) return {};
+    if (!resp.ok) throw new Error(await describeError(resp));
     const text = await resp.text();
 
     const metrics: Record<string, number> = {};
@@ -531,8 +542,10 @@ export async function streamAgent(
 
     if (!resp.ok) throw new Error(await describeError(resp));
 
+    let sawDone = false;
     for await (const payload of readSsePayloads(resp)) {
         if (payload === "[DONE]") {
+            sawDone = true;
             onEvent({ event: "done" });
             return;
         }
@@ -547,8 +560,14 @@ export async function streamAgent(
         }
         if (obj?.event) {
             onEvent(obj);
-            if (obj.event === "done") return;
+            if (obj.event === "done") {
+                sawDone = true;
+                return;
+            }
         }
+    }
+    if (!sawDone && !signal?.aborted) {
+        throw new Error("Agent stream ended unexpectedly before completion.");
     }
 }
 

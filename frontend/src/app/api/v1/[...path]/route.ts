@@ -3,10 +3,23 @@ import type { NextRequest } from "next/server";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const API_ORIGIN = (process.env.KIMIKO_API_URL || "http://localhost:8000").replace(
-  /\/+$/,
-  ""
-);
+function getApiOrigin(): string {
+  return (process.env.KIMIKO_API_URL || "http://localhost:8000").replace(/\/+$/, "");
+}
+
+const STRIPPED_REQUEST_HEADERS = new Set([
+  "authorization",
+  "host",
+  "content-length",
+  "connection",
+  "accept-encoding",
+  "cookie",
+  "transfer-encoding",
+  "keep-alive",
+  "upgrade",
+  "te",
+  "trailer",
+]);
 
 /**
  * Server-side proxy for the Kimiko API.
@@ -33,14 +46,21 @@ async function proxy(
   }
   const encodedPath = path.map((segment) => encodeURIComponent(segment)).join("/");
   const query = request.nextUrl.searchParams.toString();
-  const target = `${API_ORIGIN}/v1/${encodedPath}${query ? `?${query}` : ""}`;
+  const target = `${getApiOrigin()}/v1/${encodedPath}${query ? `?${query}` : ""}`;
 
+  const connectionTokens = new Set(
+    (request.headers.get("connection") || "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+  );
   const headers = new Headers();
   for (const [name, value] of request.headers.entries()) {
+    const lower = name.toLowerCase();
     if (
-      ["authorization", "host", "content-length", "connection", "accept-encoding"].includes(
-        name.toLowerCase()
-      )
+      STRIPPED_REQUEST_HEADERS.has(lower) ||
+      lower.startsWith("proxy-") ||
+      connectionTokens.has(lower)
     ) {
       continue;
     }
@@ -63,6 +83,10 @@ async function proxy(
     const responseHeaders = new Headers();
     const contentType = upstream.headers.get("content-type");
     if (contentType) responseHeaders.set("content-type", contentType);
+    const contentDisposition = upstream.headers.get("content-disposition");
+    if (contentDisposition) responseHeaders.set("content-disposition", contentDisposition);
+    const xAccelBuffering = upstream.headers.get("x-accel-buffering");
+    if (xAccelBuffering) responseHeaders.set("x-accel-buffering", xAccelBuffering);
     responseHeaders.set("cache-control", "no-store");
 
     return new Response(upstream.body, {
