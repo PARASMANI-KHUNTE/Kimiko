@@ -52,8 +52,8 @@ class AppAutomationTool(BaseTool):
                     return f"Action {action_id} was denied by user."
                 if outcome == "missing_result":
                     return (
-                        f"Action {action_id} completed or denied by user. "
-                        "Observe the screen or UI to confirm results."
+                        f"Status unknown: bridge returned no result for action {action_id}. "
+                        "Observe the screen or UI to verify."
                     )
                 if outcome == "error" and payload is not None:
                     return f"Error polling host bridge: HTTP {payload.get('status_code')}"

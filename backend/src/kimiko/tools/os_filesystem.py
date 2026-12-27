@@ -93,7 +93,10 @@ class OSFileSystemTool(BaseTool):
                     if outcome == "denied":
                         return "File write denied by user."
                     if outcome == "missing_result":
-                        return f"Action {action_id} completed."
+                        return (
+                            f"Status unknown: bridge returned no result for action {action_id}. "
+                            "Check the file on disk to verify."
+                        )
                     if outcome == "error" and payload is not None:
                         return f"Error polling host bridge: HTTP {payload.get('status_code')}"
                     return f"Action {action_id} timed out."

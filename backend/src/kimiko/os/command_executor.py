@@ -30,9 +30,32 @@ BLOCKED_PATTERNS = ("rm -rf", "format", "del /s", "shutdown", "wget", "curl")
 
 # Interpreter/tool flags that allow arbitrary code/command execution
 _DANGEROUS_FLAGS: dict[str, set[str]] = {
-    "python": {"-c"},
-    "git": {"-c", "--exec-path", "--upload-pack"},
+    "python": {"-c", "-m", "--command"},
+    "git": {
+        "-c",
+        "--exec-path",
+        "--upload-pack",
+        "--receive-pack",
+        "--git-dir",
+        "--work-tree",
+        "--config-env",
+    },
 }
+
+_PIP_BLOCKED_FLAGS = {
+    "-e",
+    "--editable",
+    "-i",
+    "--index-url",
+    "--extra-index-url",
+    "--trusted-host",
+    "-f",
+    "--find-links",
+    "-r",
+    "--requirement",
+}
+
+_NPM_BLOCKED_SUBCOMMANDS = {"exec", "install", "i", "add", "ci", "run", "run-script", "x"}
 
 _WINDOWS_BUILTINS = {"dir", "type", "echo", "mkdir"}
 
@@ -82,33 +105,93 @@ class CommandExecutor:
             flag = arg.split("=", 1)[0].lower()
             if flag in blocked_flags:
                 return False, f"Flag '{flag}' is not permitted for '{base_cmd}'."
+            # Catch combined short flags like `python -uc` or `python -Im`
+            if base_cmd == "python" and arg.startswith("-") and not arg.startswith("--") and len(arg) > 2:
+                short_opts = arg[1:].lower()
+                if "c" in short_opts or "m" in short_opts:
+                    return False, f"Combined flag '{arg}' is not permitted for 'python'."
+
+        if base_cmd == "pip":
+            sub_args = [a.lower() for a in cmd_parts[1:]]
+            if "install" in sub_args:
+                for arg in cmd_parts[1:]:
+                    low = arg.lower()
+                    flag = low.split("=", 1)[0]
+                    if flag in _PIP_BLOCKED_FLAGS:
+                        return False, f"Flag '{flag}' is not permitted for 'pip install'."
+                    if "://" in low or low.startswith("git+"):
+                        return False, "Installing packages from URLs or VCS sources is not permitted."
+
+        if base_cmd == "npm" and len(cmd_parts) > 1:
+            sub = cmd_parts[1].lower()
+            if sub in _NPM_BLOCKED_SUBCOMMANDS:
+                return False, f"Subcommand 'npm {sub}' is not permitted."
 
         return True, ""
 
     @staticmethod
-    def _run_windows_builtin(base_cmd: str, args: list[str], cwd: str | None) -> dict[str, Any]:
-        target_cwd = cwd or os.getcwd()
+    def _validate_builtin_path(
+        target_cwd: str,
+        raw_arg: str,
+        path_validator=None,
+    ) -> tuple[str | None, str]:
+        target = os.path.realpath(os.path.join(target_cwd, raw_arg))
+        if path_validator is not None:
+            if not path_validator(target):
+                return None, "Access denied: path outside allowed roots"
+            return target, ""
+        norm_cwd = os.path.normcase(os.path.realpath(target_cwd))
+        norm_target = os.path.normcase(target)
+        try:
+            if os.path.commonpath([norm_target, norm_cwd]) != norm_cwd:
+                return None, "Access denied: path escapes working directory"
+        except ValueError:
+            return None, "Access denied: path escapes working directory"
+        return target, ""
+
+    @staticmethod
+    def _run_windows_builtin(
+        base_cmd: str,
+        args: list[str],
+        cwd: str | None,
+        path_validator=None,
+    ) -> dict[str, Any]:
+        target_cwd = os.path.realpath(cwd or os.getcwd())
         if base_cmd == "echo":
             return {"success": True, "stdout": " ".join(args) + "\n", "stderr": "", "exit_code": 0}
         if base_cmd == "dir":
-            target = os.path.join(target_cwd, args[0]) if args else target_cwd
+            if args:
+                target, err = CommandExecutor._validate_builtin_path(target_cwd, args[0], path_validator)
+                if err:
+                    return {"success": False, "error": f"Safety Violation: {err}", "stdout": "", "stderr": err, "exit_code": 1}
+            else:
+                target = target_cwd
             entries = sorted(os.listdir(target))
             return {"success": True, "stdout": "\n".join(entries) + "\n", "stderr": "", "exit_code": 0}
         if base_cmd == "type":
             if not args:
                 return {"success": False, "stdout": "", "stderr": "Missing file path", "exit_code": 1}
-            target = os.path.join(target_cwd, args[0])
+            target, err = CommandExecutor._validate_builtin_path(target_cwd, args[0], path_validator)
+            if err:
+                return {"success": False, "error": f"Safety Violation: {err}", "stdout": "", "stderr": err, "exit_code": 1}
             with open(target, encoding="utf-8", errors="replace") as fh:
                 return {"success": True, "stdout": fh.read(), "stderr": "", "exit_code": 0}
         if base_cmd == "mkdir":
             if not args:
                 return {"success": False, "stdout": "", "stderr": "Missing directory path", "exit_code": 1}
-            os.makedirs(os.path.join(target_cwd, args[0]), exist_ok=True)
+            target, err = CommandExecutor._validate_builtin_path(target_cwd, args[0], path_validator)
+            if err:
+                return {"success": False, "error": f"Safety Violation: {err}", "stdout": "", "stderr": err, "exit_code": 1}
+            os.makedirs(target, exist_ok=True)
             return {"success": True, "stdout": "", "stderr": "", "exit_code": 0}
         return {"success": False, "stdout": "", "stderr": "Unsupported builtin", "exit_code": 1}
 
     @staticmethod
-    def execute(command: str, cwd: str | None = None) -> dict[str, Any]:
+    def execute(
+        command: str,
+        cwd: str | None = None,
+        path_validator=None,
+    ) -> dict[str, Any]:
         """Execute a validated command with shell=False and return stdout/stderr/exit_code."""
         is_safe, reason = CommandExecutor.is_safe(command)
         if not is_safe:
@@ -127,7 +210,9 @@ class CommandExecutor:
 
         try:
             if os.name == "nt" and base_cmd in _WINDOWS_BUILTINS:
-                return CommandExecutor._run_windows_builtin(base_cmd, cmd_parts[1:], cwd)
+                return CommandExecutor._run_windows_builtin(
+                    base_cmd, cmd_parts[1:], cwd, path_validator=path_validator
+                )
 
             result = subprocess.run(
                 cmd_parts,
