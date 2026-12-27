@@ -41,7 +41,7 @@ In development, the API bootstraps missing tables at startup via `Base.metadata.
 - **Dev**: `KIMIKO_AUTO_CREATE_SCHEMA=true` (default) — tables auto-created on startup.
 - **Prod**: `KIMIKO_AUTO_CREATE_SCHEMA=false` — run `alembic upgrade head` after deployment.
 
-See the [deployment docs](docs/deployment.md) for the full migration chain.
+See the [deployment docs](docs/deployment.md) for the full migration chain and [hardware requirements](docs/HARDWARE_REQUIREMENTS.md) for VRAM presets and tuning.
 
 ---
 

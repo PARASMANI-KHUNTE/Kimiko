@@ -54,7 +54,7 @@ async def test_scheduler_uses_base_url_get_tags_and_empty_prompt(monkeypatch):
             "POST",
             "/api/generate",
             "http://127.0.0.1:11434",
-            {"model": "qwen3.5:4b", "prompt": "", "stream": False, "keep_alive": "5m"},
+            {"model": "qwen3.5:4b", "prompt": "", "stream": False, "keep_alive": "600s"},
         ),
         ("GET", "/api/tags", "http://127.0.0.1:11434", None),
         (
@@ -114,7 +114,7 @@ async def test_scheduler_reuses_ollama_service_and_matches_bare_tag(monkeypatch)
     assert posted == [
         (
             "/api/generate",
-            {"model": "qwen3.5", "prompt": "", "stream": False, "keep_alive": "5m"},
+            {"model": "qwen3.5", "prompt": "", "stream": False, "keep_alive": "600s"},
         )
     ]
 
@@ -144,3 +144,41 @@ async def test_scheduler_ignores_non_200_tags_instead_of_raising(monkeypatch):
 
     scheduler = ModelScheduler()
     await scheduler.schedule_chat("qwen3.5:4b")
+
+
+@pytest.mark.asyncio()
+async def test_scheduler_uses_configured_model_idle_timeout(monkeypatch):
+    monkeypatch.setattr(
+        scheduler_module,
+        "get_settings",
+        lambda: SimpleNamespace(
+            ollama_base_url="http://127.0.0.1:11434",
+            model_idle_timeout=180,
+        ),
+    )
+    scheduler = ModelScheduler()
+    assert scheduler.schedules["chat"] == "180s"
+    assert scheduler.schedules["vision"] == "30s"
+
+
+def test_context_builder_truncates_history_past_safety_margin(monkeypatch):
+    from kimiko.config import Environment, get_settings
+    from kimiko.core.context_builder import ContextBuilder
+    from kimiko.models.schemas import Message, Role
+
+    monkeypatch.setenv("KIMIKO_ENV", Environment.DEVELOPMENT.value)
+    monkeypatch.setenv("KIMIKO_CONTEXT_SAFETY_MARGIN", "0.04")
+    get_settings.cache_clear()
+    try:
+        builder = ContextBuilder()
+        msgs = [Message(role=Role.USER, content="history item " * 80) for _ in range(5)]
+        built = builder.build(
+            "current question",
+            "qwen3.5:4b",
+            conversation_history=msgs,
+            conversation_summary="old summary " * 40,
+        )
+        assert "Conversation history:" not in built["prompt"]
+        assert "current question" in built["prompt"]
+    finally:
+        get_settings.cache_clear()

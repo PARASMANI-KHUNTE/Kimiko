@@ -150,16 +150,51 @@ class ContextBuilder:
                 sections.append(history_section)
 
         # 5. User question (always last, truncated to remaining window if huge)
+        context_window = self.token_manager.get_budget(model).get("context_window", 8192)
+        response_reserve = budget.get("response", 2000)
         max_user_tokens = max(
             100,
-            self.token_manager.get_budget(model).get("context_window", 8192)
-            - budget.get("response", 2000)
+            context_window
+            - response_reserve
             - budget.get("system", 400)
             - retrieval_budget
             - budget.get("history", 1500),
         )
         safe_user_message = self.token_manager.truncate_text(user_message, max_user_tokens)
-        sections.append(f"User: {safe_user_message}")
+        user_section = f"User: {safe_user_message}"
+        sections.append(user_section)
+
+        # 6. Token budget predictor & safety margin auto-truncation (#118)
+        safety_margin = float(getattr(get_settings(), "context_safety_margin", 0.95))
+        predicted_ceiling = int(context_window * safety_margin)
+        predicted_prompt_tokens = self.token_manager.count_tokens(
+            sys_text + "\n\n".join(sections)
+        )
+        predicted_output_tokens = min(response_reserve, max(256, int(response_reserve * 0.5)))
+        if predicted_prompt_tokens + predicted_output_tokens > predicted_ceiling:
+            logger.warning(
+                "context_budget_threshold_exceeded",
+                model=model,
+                predicted_prompt_tokens=predicted_prompt_tokens,
+                predicted_output_tokens=predicted_output_tokens,
+                ceiling=predicted_ceiling,
+                safety_margin=safety_margin,
+            )
+            # Drop lowest-priority sections first (history, then summary)
+            sections = [
+                s
+                for s in sections
+                if not s.startswith("Conversation history:")
+            ]
+            predicted_prompt_tokens = self.token_manager.count_tokens(
+                sys_text + "\n\n".join(sections)
+            )
+            if predicted_prompt_tokens + predicted_output_tokens > predicted_ceiling:
+                sections = [
+                    s
+                    for s in sections
+                    if not s.startswith("Previous conversation summary:")
+                ]
 
         user_prompt = "\n\n".join(sections)
 

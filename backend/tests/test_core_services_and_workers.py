@@ -46,7 +46,7 @@ class TestModelScheduler:
         mock_client.post.assert_awaited_once()
         posted = mock_client.post.call_args.kwargs["json"]
         assert posted["model"] == "qwen3.5:4b"
-        assert posted["keep_alive"] == "5m"
+        assert posted["keep_alive"] == "600s"
 
     async def test_schedule_vision_raises_when_model_missing(self):
         scheduler = ModelScheduler()
