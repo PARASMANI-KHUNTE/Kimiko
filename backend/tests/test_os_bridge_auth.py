@@ -57,6 +57,7 @@ def bridge(monkeypatch):
         {"file://", "null"},
     )
     module.STATE["pending_action"] = None
+    module.STATE["pending_actions"].clear()
     module.STATE["action_results"].clear()
     module.STATE["terminal_history"].clear()
     yield module
@@ -381,3 +382,45 @@ def test_bridge_handles_invalid_json_and_history_endpoint(bridge):
     hist.do_GET()
     assert hist.status == 200
     assert len(response(hist)["history"]) == 1
+
+
+def test_bridge_multi_action_queue_preserves_concurrent_actions(bridge, monkeypatch):
+    executed = []
+    monkeypatch.setattr(
+        bridge.CommandExecutor,
+        "execute",
+        staticmethod(lambda command, **_kw: executed.append(command) or {"success": True}),
+    )
+
+    q1 = make_handler(bridge, "/terminal/run", body={"command": "echo one"})
+    q1.do_POST()
+    id1 = response(q1)["action_id"]
+
+    q2 = make_handler(bridge, "/terminal/run", body={"command": "echo two"})
+    q2.do_POST()
+    id2 = response(q2)["action_id"]
+
+    listing = make_handler(bridge, "/approval/queue")
+    listing.do_GET()
+    assert listing.status == 200
+    ids = [a["id"] for a in response(listing)["actions"]]
+    assert ids == [id1, id2]
+
+    tok1 = bridge.STATE["pending_actions"][id1]["confirm_token"]
+    c1 = make_handler(
+        bridge, "/approval/confirm", body={"action_id": id1, "confirm_token": tok1}
+    )
+    c1.do_POST()
+    assert c1.status == 200
+    assert executed == ["echo one"]
+    assert list(bridge.STATE["pending_actions"].keys()) == [id2]
+    assert bridge.STATE["pending_action"]["id"] == id2
+
+    tok2 = bridge.STATE["pending_actions"][id2]["confirm_token"]
+    c2 = make_handler(
+        bridge, "/approval/confirm", body={"action_id": id2, "confirm_token": tok2}
+    )
+    c2.do_POST()
+    assert c2.status == 200
+    assert executed == ["echo one", "echo two"]
+    assert bridge.STATE["pending_action"] is None

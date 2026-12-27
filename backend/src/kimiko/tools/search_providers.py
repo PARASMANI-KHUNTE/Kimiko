@@ -61,10 +61,45 @@ class DuckDuckGoProvider(SearchProvider):
 class SerpApiProvider(SearchProvider):
     """Search provider using SerpAPI (requires API key)."""
 
-    def __init__(self, api_key: str) -> None:
+    def __init__(self, api_key: str, timeout: float = 15.0) -> None:
         self.api_key = api_key
+        self.timeout = timeout
 
     async def search(self, query: str, max_results: int = 5) -> list[SearchResult]:
-        # Implementation placeholder — would use requests to SerpAPI
-        logger.warning("serp_api_not_implemented")
-        return []
+        if not self.api_key:
+            logger.warning("serp_api_key_missing")
+            return []
+
+        import httpx
+
+        try:
+            logger.info("serp_api_search_start", query=query, max_results=max_results)
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                resp = await client.get(
+                    "https://serpapi.com/search.json",
+                    params={
+                        "engine": "google",
+                        "q": query,
+                        "num": max_results,
+                        "api_key": self.api_key,
+                    },
+                )
+                resp.raise_for_status()
+                payload = resp.json()
+
+            organic = payload.get("organic_results", []) or []
+            formatted: list[SearchResult] = []
+            for item in organic[:max_results]:
+                formatted.append(
+                    SearchResult(
+                        title=str(item.get("title", "")),
+                        link=str(item.get("link", "")),
+                        snippet=str(item.get("snippet", "")),
+                        source="SerpAPI",
+                    )
+                )
+            logger.info("serp_api_search_complete", results_count=len(formatted))
+            return formatted
+        except Exception as exc:
+            logger.error("serp_api_search_failed", error=str(exc))
+            return []
