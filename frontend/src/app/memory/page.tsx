@@ -125,6 +125,9 @@ export default function MemoryPage() {
     };
 
     const handleDeleteMemory = async (id: string) => {
+        if (typeof window !== "undefined" && !window.confirm("Delete this persistent memory? This cannot be undone.")) {
+            return;
+        }
         setError(null);
         setStatusMsg(null);
         try {
@@ -163,6 +166,9 @@ export default function MemoryPage() {
     };
 
     const handleDeleteDocument = async (documentName: string) => {
+        if (typeof window !== "undefined" && !window.confirm(`Delete indexed document "${documentName}" and all its chunks?`)) {
+            return;
+        }
         setError(null);
         setStatusMsg(null);
         try {
@@ -349,7 +355,11 @@ export default function MemoryPage() {
                             <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                                 Add Persistent Memory
                             </h3>
+                            <label htmlFor="memory-text" className="sr-only">
+                                Memory text
+                            </label>
                             <textarea
+                                id="memory-text"
                                 rows={2}
                                 value={newText}
                                 onChange={(e) => setNewText(e.target.value)}
@@ -358,10 +368,11 @@ export default function MemoryPage() {
                             />
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
                                 <div>
-                                    <label className="block text-xs text-[var(--text-muted)] mb-1">
+                                    <label htmlFor="memory-type" className="block text-xs text-[var(--text-muted)] mb-1">
                                         Type
                                     </label>
                                     <select
+                                        id="memory-type"
                                         value={newType}
                                         onChange={(e) => setNewType(e.target.value)}
                                         className="w-full input-modern"
@@ -373,10 +384,11 @@ export default function MemoryPage() {
                                     </select>
                                 </div>
                                 <div>
-                                    <label className="block text-xs text-[var(--text-muted)] mb-1">
+                                    <label htmlFor="memory-tags" className="block text-xs text-[var(--text-muted)] mb-1">
                                         Tags (comma-separated)
                                     </label>
                                     <input
+                                        id="memory-tags"
                                         value={newTags}
                                         onChange={(e) => setNewTags(e.target.value)}
                                         placeholder="work, python"
@@ -384,10 +396,11 @@ export default function MemoryPage() {
                                     />
                                 </div>
                                 <div>
-                                    <label className="block text-xs text-[var(--text-muted)] mb-1">
+                                    <label htmlFor="memory-importance" className="block text-xs text-[var(--text-muted)] mb-1">
                                         Importance ({newImportance.toFixed(1)})
                                     </label>
                                     <input
+                                        id="memory-importance"
                                         type="range"
                                         min="0"
                                         max="1"
@@ -493,18 +506,30 @@ export default function MemoryPage() {
                                 Supported formats: PDF, Markdown (.md), and Text (.txt). Chunks are embedded and indexed into Qdrant.
                             </p>
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                <input
-                                    ref={fileInputRef}
-                                    type="file"
-                                    accept=".pdf,.md,.markdown,.txt"
-                                    className="input-modern text-sm"
-                                />
-                                <input
-                                    value={docTags}
-                                    onChange={(e) => setDocTags(e.target.value)}
-                                    placeholder="Optional tags (comma-separated)"
-                                    className="input-modern text-sm"
-                                />
+                                <div>
+                                    <label htmlFor="doc-file" className="sr-only">
+                                        Document file
+                                    </label>
+                                    <input
+                                        id="doc-file"
+                                        ref={fileInputRef}
+                                        type="file"
+                                        accept=".pdf,.md,.markdown,.txt"
+                                        className="w-full input-modern text-sm"
+                                    />
+                                </div>
+                                <div>
+                                    <label htmlFor="doc-tags" className="sr-only">
+                                        Document tags (comma-separated)
+                                    </label>
+                                    <input
+                                        id="doc-tags"
+                                        value={docTags}
+                                        onChange={(e) => setDocTags(e.target.value)}
+                                        placeholder="Optional tags (comma-separated)"
+                                        className="w-full input-modern text-sm"
+                                    />
+                                </div>
                             </div>
                             <div className="flex justify-end">
                                 <button

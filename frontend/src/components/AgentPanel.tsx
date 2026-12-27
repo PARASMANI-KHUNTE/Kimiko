@@ -229,6 +229,7 @@ export default function AgentPanel() {
                             onClick={() => imageInputRef.current?.click()}
                             disabled={loading || images.length >= 3}
                             title="Attach image"
+                            aria-label="Attach image"
                             className="btn-secondary px-3 py-3 whitespace-nowrap"
                         >
                             🖼️ {images.length > 0 ? `(${images.length})` : ""}
