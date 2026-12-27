@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 
 from kimiko import __version__
 from kimiko.api.middleware.logging import LoggingMiddleware
@@ -155,6 +156,7 @@ def create_app() -> FastAPI:
 
     # Structured logging + metrics
     app.add_middleware(LoggingMiddleware)
+    app.add_middleware(GZipMiddleware, minimum_size=settings.compression_min_bytes)
 
     # ── Routes ──
     app.include_router(root_router)

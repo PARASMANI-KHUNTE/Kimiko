@@ -97,6 +97,7 @@ class RequestOrchestrator:
         self.tool_executor = ToolExecutor(
             allowed_paths=["./"],
             audit_recorder=self._record_tool_audit,
+            perf_recorder=self.plugin_manager.perf_tracker.record,
         )
         self.agent_engine = AgentEngine(self.tool_registry, executor=self.tool_executor)
         self.vision_engine = VisionEngine()

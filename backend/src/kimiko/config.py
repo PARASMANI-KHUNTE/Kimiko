@@ -117,6 +117,7 @@ class Settings(BaseSettings):
     vram_mode: VRAMMode = VRAMMode.MEDIUM
     model_idle_timeout: int = 600  # seconds before idle chat models unload (10m)
     context_safety_margin: float = 0.95  # fraction of context window before truncation
+    compression_min_bytes: int = 2048  # threshold before gzip compression applies
 
     @field_validator("auto_create_schema")
     @classmethod
