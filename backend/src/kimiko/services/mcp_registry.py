@@ -8,11 +8,8 @@ Supports:
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
-import stat
-import tempfile
 import time
 from pathlib import Path
 from typing import Any, Literal
@@ -21,6 +18,7 @@ import httpx
 import structlog
 from pydantic import BaseModel, Field, model_validator
 
+from kimiko.core.json_store import load_json_file, save_json_atomic
 from kimiko.services.provider_registry import validate_base_url
 
 logger = structlog.get_logger(__name__)
@@ -84,10 +82,10 @@ class MCPRegistry:
         self._load_from_disk()
 
     def _load_from_disk(self) -> None:
-        if not self.config_path.exists():
+        raw = load_json_file(self.config_path)
+        if not raw:
             return
         try:
-            raw = json.loads(self.config_path.read_text(encoding="utf-8"))
             for item in raw.get("servers", []):
                 cfg = MCPServerConfig(**item)
                 self._servers[cfg.id] = cfg
@@ -95,27 +93,11 @@ class MCPRegistry:
             logger.warning("mcp_config_load_failed", path=str(self.config_path), error=str(exc))
 
     def _save_to_disk(self) -> None:
-        try:
-            self.config_path.parent.mkdir(parents=True, exist_ok=True)
-            payload = json.dumps(
-                {"servers": [s.model_dump() for s in self._servers.values()]},
-                indent=2,
-            )
-            fd, tmp_name = tempfile.mkstemp(
-                prefix=".mcp-", suffix=".tmp", dir=str(self.config_path.parent)
-            )
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    fh.write(payload)
-                if os.name != "nt":
-                    os.chmod(tmp_name, stat.S_IRUSR | stat.S_IWUSR)
-                os.replace(tmp_name, self.config_path)
-            except Exception:
-                if os.path.exists(tmp_name):
-                    os.unlink(tmp_name)
-                raise
-        except Exception as exc:
-            logger.warning("mcp_config_save_failed", path=str(self.config_path), error=str(exc))
+        save_json_atomic(
+            self.config_path,
+            {"servers": [s.model_dump() for s in self._servers.values()]},
+            prefix=".mcp-",
+        )
 
     def list_servers(self) -> list[dict[str, Any]]:
         """Return public views of all configured MCP servers."""

@@ -12,8 +12,6 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
-import stat
-import tempfile
 import time
 from collections.abc import AsyncGenerator
 from pathlib import Path
@@ -25,6 +23,7 @@ import structlog
 from pydantic import BaseModel, Field, field_validator
 
 from kimiko.config import get_settings
+from kimiko.core.json_store import load_json_file, save_json_atomic
 
 logger = structlog.get_logger(__name__)
 
@@ -262,10 +261,10 @@ class ProviderRegistry:
             self._builtin_ids.add(cfg.id)
 
     def _load_from_disk(self) -> None:
-        if not self.config_path.exists():
+        raw = load_json_file(self.config_path)
+        if not raw:
             return
         try:
-            raw = json.loads(self.config_path.read_text(encoding="utf-8"))
             for item in raw.get("providers", []):
                 cfg = ProviderConfig(**item)
                 self._providers[cfg.id] = cfg
@@ -279,31 +278,15 @@ class ProviderRegistry:
             logger.warning("provider_config_load_failed", path=str(self.config_path), error=str(exc))
 
     def _save_to_disk(self) -> None:
-        try:
-            self.config_path.parent.mkdir(parents=True, exist_ok=True)
-            payload = json.dumps(
-                {
-                    "active_provider_id": self.active_provider_id,
-                    "active_model": self.active_model,
-                    "providers": [p.model_dump() for p in self._providers.values()],
-                },
-                indent=2,
-            )
-            fd, tmp_name = tempfile.mkstemp(
-                prefix=".providers-", suffix=".tmp", dir=str(self.config_path.parent)
-            )
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    fh.write(payload)
-                if os.name != "nt":
-                    os.chmod(tmp_name, stat.S_IRUSR | stat.S_IWUSR)
-                os.replace(tmp_name, self.config_path)
-            except Exception:
-                if os.path.exists(tmp_name):
-                    os.unlink(tmp_name)
-                raise
-        except Exception as exc:
-            logger.warning("provider_config_save_failed", path=str(self.config_path), error=str(exc))
+        save_json_atomic(
+            self.config_path,
+            {
+                "active_provider_id": self.active_provider_id,
+                "active_model": self.active_model,
+                "providers": [p.model_dump() for p in self._providers.values()],
+            },
+            prefix=".providers-",
+        )
 
     def list_providers(self) -> list[dict[str, Any]]:
         """Return public views of all configured providers."""

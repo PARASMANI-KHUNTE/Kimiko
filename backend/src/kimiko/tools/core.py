@@ -8,6 +8,7 @@ import os
 
 from pydantic import BaseModel, Field
 
+from kimiko.core.paths import is_path_within_roots
 from kimiko.tools.base import BaseTool
 
 # ── Calculator ──
@@ -104,17 +105,7 @@ class FileSystemTool(BaseTool):
         return FileReadInput
 
     def _is_safe(self, path: str) -> bool:
-        if not self.allowed_paths:
-            return False
-        real_path = os.path.normcase(os.path.realpath(path))
-        for allowed in self.allowed_paths:
-            norm_allowed = os.path.normcase(allowed)
-            try:
-                if os.path.commonpath([real_path, norm_allowed]) == norm_allowed:
-                    return True
-            except ValueError:
-                continue
-        return False
+        return is_path_within_roots(path, self.allowed_paths)
 
     async def run(self, path: str) -> str:
         if not self._is_safe(path):
@@ -154,17 +145,7 @@ class ListDirTool(BaseTool):
         return ListDirInput
 
     def _is_safe(self, path: str) -> bool:
-        if not self.allowed_paths:
-            return False
-        real_path = os.path.normcase(os.path.realpath(path))
-        for allowed in self.allowed_paths:
-            norm_allowed = os.path.normcase(allowed)
-            try:
-                if os.path.commonpath([real_path, norm_allowed]) == norm_allowed:
-                    return True
-            except ValueError:
-                continue
-        return False
+        return is_path_within_roots(path, self.allowed_paths)
 
     async def run(self, path: str) -> str:
         if not self._is_safe(path):

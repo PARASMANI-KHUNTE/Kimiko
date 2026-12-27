@@ -322,6 +322,8 @@ class SystemContext:
     @staticmethod
     def get_monitors():
         """Get all monitor info with thumbnails."""
+        if mss is None:
+            return []
         monitors = []
         try:
             with mss.mss() as sct:
@@ -474,6 +476,20 @@ class ContextServer(BaseHTTPRequestHandler):
                     "screen": dict(STATE["screen_details"]),
                 }
             self._json_response(payload)
+
+        elif path.startswith("/approval/status/"):
+            # Non-secret status endpoint safe for AGENT_TOKEN polling (never returns confirm_token).
+            action_id = path.split("/")[-1]
+            with STATE_LOCK:
+                if action_id in STATE["action_results"]:
+                    state = "denied" if STATE["action_results"][action_id].get("denied") else "completed"
+                elif action_id in STATE.setdefault("pending_actions", {}):
+                    state = str(STATE["pending_actions"][action_id].get("status", "pending"))
+                elif STATE["pending_action"] and STATE["pending_action"].get("id") == action_id:
+                    state = str(STATE["pending_action"].get("status", "pending"))
+                else:
+                    state = "unknown"
+            self._json_response({"action_id": action_id, "status": state})
 
         elif path.startswith("/approval/result/"):
             action_id = path.split("/")[-1]
@@ -862,10 +878,13 @@ class HotkeyManager:
     # ── Context Capture ──
     def capture_context(self):
         """Capture active window, clipboard, and screenshots/context of all monitors."""
-        try:
-            win = gw.getActiveWindow()
-            active_window = win.title if win else "Unknown"
-        except Exception:
+        if gw is not None:
+            try:
+                win = gw.getActiveWindow()
+                active_window = win.title if win else "Unknown"
+            except Exception:
+                active_window = "Unknown"
+        else:
             active_window = "Unknown"
 
         clip = pyperclip.paste()

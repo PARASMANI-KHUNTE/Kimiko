@@ -41,15 +41,14 @@ async def poll_bridge_approval(
     """
     for _ in range(max_attempts):
         await asyncio.sleep(interval)
-        check_resp = await client.get(
-            f"{os_bridge_url}/approval/pending",
+        status_resp = await client.get(
+            f"{os_bridge_url}/approval/status/{action_id}",
             headers=headers,
         )
-        if check_resp.status_code != 200:
-            return "error", {"status_code": check_resp.status_code}
-
-        pending = check_resp.json().get("pending")
-        if not pending or pending.get("id") != action_id:
+        if status_resp.status_code == 200:
+            state = status_resp.json().get("status")
+            if state in ("pending", "executing"):
+                continue
             result_resp = await client.get(
                 f"{os_bridge_url}/approval/result/{action_id}",
                 headers=headers,
@@ -60,5 +59,29 @@ async def poll_bridge_approval(
                     return "denied", payload
                 return "completed", payload
             return "missing_result", None
+
+        # Legacy bridge fallback (when /approval/status is unavailable)
+        if status_resp.status_code == 404:
+            result_resp = await client.get(
+                f"{os_bridge_url}/approval/result/{action_id}",
+                headers=headers,
+            )
+            if result_resp.status_code == 200:
+                payload = result_resp.json()
+                if payload.get("denied"):
+                    return "denied", payload
+                return "completed", payload
+            check_resp = await client.get(
+                f"{os_bridge_url}/approval/pending",
+                headers=headers,
+            )
+            if check_resp.status_code != 200:
+                return "error", {"status_code": check_resp.status_code}
+            pending = check_resp.json().get("pending")
+            if not pending or pending.get("id") != action_id:
+                return "missing_result", None
+            continue
+
+        return "error", {"status_code": status_resp.status_code}
 
     return "timeout", None

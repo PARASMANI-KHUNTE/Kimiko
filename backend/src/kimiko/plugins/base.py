@@ -20,7 +20,7 @@ class PluginBase(ABC):
     version: str = "1.0.0"
     author: str = "unknown"
     description: str = "A base plugin"
-    capabilities: list[str] = []
+    capabilities: tuple[str, ...] = ()
 
     def initialize(self) -> None:
         """Called immediately after the plugin is instantiated."""
