@@ -225,9 +225,8 @@ async def test_streaming_stops_on_disconnect():
             tokens(), model="m", check_disconnected=disconnect
         )
     ]
-    # No token frames, only the terminal done frame.
-    assert len(frames) == 1
-    assert json.loads(frames[0]["data"])["event"] == "done"
+    # Disconnected clients receive no token frames and no terminal done frame.
+    assert frames == []
 
 
 # ── Retrieval conflict resolution ──

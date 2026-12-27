@@ -110,7 +110,7 @@ class RequestOrchestrator:
         async with session_scope() as db:
             await self.memory.record_activity(
                 db=db,
-                user_id=resolve_user_id(None),
+                user_id=resolve_user_id(entry.get("user_id")),
                 action="tool_execute",
                 app_name=entry.get("tool"),
                 metadata=entry,
@@ -193,9 +193,13 @@ class RequestOrchestrator:
 
     @staticmethod
     def _passes_dynamic_threshold(item: Any, default_threshold: float) -> bool:
-        """Source-aware query-time filtering."""
+        """Source-aware query-time filtering matching RetrievalEngine semantics."""
         if item.source in {"long_term", "fact_store"}:
             return item.score >= 0.45
+        metadata = getattr(item, "metadata", None) or {}
+        semantic_score = metadata.get("semantic_score")
+        if item.source == "semantic" and semantic_score is not None:
+            return float(semantic_score) >= 0.35 or item.score >= default_threshold
         return item.score >= default_threshold
 
     async def process(
