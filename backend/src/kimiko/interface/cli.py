@@ -10,11 +10,12 @@ Commands:
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import typer
 from rich import box
 from rich.console import Console
-from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.prompt import Prompt
 from rich.table import Table
@@ -72,13 +73,66 @@ def status():
         ))
 
 
+def _stream_chat_reply(client: httpx.Client, payload: dict) -> str | None:
+    """Stream SSE tokens from ``/chat/stream`` and print them live."""
+    full_chunks: list[str] = []
+    saw_done = False
+
+    with client.stream("POST", f"{API_URL}/chat/stream", json=payload) as resp:
+        if resp.status_code != 200:
+            body = resp.read().decode("utf-8", errors="replace")
+            console.print(f"[red]Error {resp.status_code}: {body}[/red]")
+            return None
+
+        console.print("[bold cyan]🏯 Kimiko[/bold cyan]")
+        for raw_line in resp.iter_lines():
+            if not raw_line or not raw_line.startswith("data:"):
+                continue
+            data_str = raw_line[5:].lstrip()
+            if data_str == "[DONE]":
+                saw_done = True
+                break
+            try:
+                event = json.loads(data_str)
+            except json.JSONDecodeError:
+                continue
+
+            ev_type = event.get("event")
+            if ev_type == "token":
+                token = event.get("data", "")
+                if isinstance(token, str) and token:
+                    full_chunks.append(token)
+                    console.print(token, end="", markup=False, soft_wrap=True)
+            elif ev_type == "error":
+                err_msg = event.get("data", "Stream error")
+                console.print(f"\n[red]❌ {err_msg}[/red]")
+                return None
+            elif ev_type == "done":
+                saw_done = True
+                break
+            else:
+                delta = (
+                    event.get("choices", [{}])[0]
+                    .get("delta", {})
+                    .get("content", "")
+                )
+                if isinstance(delta, str) and delta:
+                    full_chunks.append(delta)
+                    console.print(delta, end="", markup=False, soft_wrap=True)
+
+        console.print()
+        if not saw_done:
+            console.print("[yellow]⚠️ Stream ended unexpectedly before completion.[/yellow]")
+        return "".join(full_chunks)
+
+
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 #  ASK (one-shot)
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 @app.command()
 def ask(
     question: str = typer.Argument(..., help="Your question for Kimiko."),
-    model: str = typer.Option("qwen3.5:4b", help="Model to use."),
+    model: str = typer.Option(settings.default_model, help="Model to use."),
 ):
     """Ask Kimiko a one-shot question."""
     console.print()
@@ -89,19 +143,7 @@ def ask(
 
     try:
         with httpx.Client(timeout=120.0, headers=_get_headers()) as client:
-            resp = client.post(f"{API_URL}/chat", json=payload)
-
-            if resp.status_code == 200:
-                data = resp.json()
-                answer = data.get("message", {}).get("content", "No response.")
-                console.print(Panel(
-                    Markdown(answer),
-                    title="🏯 Kimiko",
-                    border_style="cyan",
-                    padding=(1, 2),
-                ))
-            else:
-                console.print(f"[red]Error {resp.status_code}: {resp.text}[/red]")
+            _stream_chat_reply(client, payload)
     except httpx.ConnectError:
         console.print("[red]❌ Cannot connect to Kimiko. Is the API running?[/red]")
     except httpx.HTTPError as exc:
@@ -113,7 +155,7 @@ def ask(
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 @app.command()
 def chat(
-    model: str = typer.Option("qwen3.5:4b", help="Model to use."),
+    model: str = typer.Option(settings.default_model, help="Model to use."),
     session: str = typer.Option("cli-session", help="Session ID for memory."),
 ):
     """Start an interactive chat session with Kimiko."""
@@ -124,47 +166,34 @@ def chat(
         box=box.DOUBLE,
     ))
 
-    while True:
-        try:
-            user_input = Prompt.ask("\n[bold green]You[/bold green]")
-        except (KeyboardInterrupt, EOFError):
-            break
+    with httpx.Client(timeout=120.0, headers=_get_headers()) as client:
+        while True:
+            try:
+                user_input = Prompt.ask("\n[bold green]You[/bold green]")
+            except (KeyboardInterrupt, EOFError):
+                break
 
-        if user_input.strip().lower() in ("exit", "quit", "bye"):
-            console.print("\n[dim]👋 Goodbye![/dim]")
-            break
+            if user_input.strip().lower() in ("exit", "quit", "bye"):
+                console.print("\n[dim]👋 Goodbye![/dim]")
+                break
 
-        if not user_input.strip():
-            continue
+            if not user_input.strip():
+                continue
 
-        payload = {
-            "message": user_input,
-            "model": model,
-            "session_id": session,
-        }
+            payload = {
+                "message": user_input,
+                "model": model,
+                "session_id": session,
+            }
 
-        try:
-            with httpx.Client(timeout=120.0, headers=_get_headers()) as client:
-                resp = client.post(f"{API_URL}/chat", json=payload)
-
-                if resp.status_code == 200:
-                    data = resp.json()
-                    answer = data.get("message", {}).get("content", "...")
-                    console.print()
-                    console.print(Panel(
-                        Markdown(answer),
-                        title="🏯 Kimiko",
-                        border_style="cyan",
-                        padding=(1, 2),
-                    ))
-                else:
-                    console.print(f"[red]Error {resp.status_code}[/red]")
-
-        except httpx.ConnectError:
-            console.print("[red]❌ Connection lost.[/red]")
-            break
-        except httpx.HTTPError as exc:
-            console.print(f"[red]❌ Request failed: {exc}[/red]")
+            try:
+                console.print()
+                _stream_chat_reply(client, payload)
+            except httpx.ConnectError:
+                console.print("[red]❌ Connection lost.[/red]")
+                break
+            except httpx.HTTPError as exc:
+                console.print(f"[red]❌ Request failed: {exc}[/red]")
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -288,7 +317,11 @@ def os_agent():
         manager.start()
     except ImportError as e:
         console.print(f"[red]Error: OS dependencies not found ({e}).[/red]")
-        console.print("[yellow]Run: pip install keyboard mss pyperclip pygetwindow Pillow[/yellow]")
+        console.print(
+            "[yellow]Run: pip install -e \".[os]\" "
+            "(keyboard, mss, pyperclip, pygetwindow, Pillow, psutil, "
+            "opencv-python, pytesseract, uiautomation, pywinauto)[/yellow]"
+        )
     except KeyboardInterrupt:
         console.print("\n[dim]Stopping OS Assistant...[/dim]")
 
