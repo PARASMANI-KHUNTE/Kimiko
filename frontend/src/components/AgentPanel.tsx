@@ -4,10 +4,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
     AgentStreamEvent,
     PendingApproval,
+    SwarmStreamEvent,
+    SwarmSubtaskPlan,
     confirmApproval,
     denyApproval,
     getPendingApproval,
     streamAgent,
+    streamSwarm,
 } from "@/lib/api";
 import MessageContent from "@/components/MessageContent";
 import PageHeader from "@/components/PageHeader";
@@ -38,8 +41,18 @@ function formatApprovalSummary(pending: PendingApproval): string {
     return `Action: ${pending.type}`;
 }
 
+interface SwarmTaskCard extends SwarmSubtaskPlan {
+    status: "pending" | "running" | "completed" | "failed" | "timeout";
+    output?: string;
+    duration_ms?: number;
+    error?: string | null;
+}
+
 export default function AgentPanel() {
     const [goal, setGoal] = useState("");
+    const [mode, setMode] = useState<"single" | "swarm">("single");
+    const [verifySwarm, setVerifySwarm] = useState(false);
+    const [swarmTasks, setSwarmTasks] = useState<SwarmTaskCard[]>([]);
     const [loading, setLoading] = useState(false);
     const [liveSteps, setLiveSteps] = useState<LiveStep[]>([]);
     const [answer, setAnswer] = useState<string | null>(null);
@@ -139,50 +152,109 @@ export default function AgentPanel() {
         setLoading(true);
         setError(null);
         setLiveSteps([]);
+        setSwarmTasks([]);
         setAnswer(null);
 
         const controller = new AbortController();
         abortRef.current = controller;
 
         try {
-            await streamAgent(
-                prompt,
-                5,
-                (ev: AgentStreamEvent) => {
-                    if (ev.event === "thought") {
-                        setLiveSteps((prev) => [
-                            ...prev,
-                            { kind: "thought", step: ev.step, text: ev.data },
-                        ]);
-                    } else if (ev.event === "tool_call") {
-                        const inputStr = ev.input ? JSON.stringify(ev.input) : "{}";
-                        setLiveSteps((prev) => [
-                            ...prev,
-                            {
-                                kind: "tool_call",
-                                step: ev.step,
-                                tool: ev.tool,
-                                text: `${ev.tool}(${inputStr})`,
-                            },
-                        ]);
-                        void refreshApproval();
-                    } else if (ev.event === "observation") {
-                        setLiveSteps((prev) => [
-                            ...prev,
-                            {
-                                kind: "observation",
-                                step: ev.step,
-                                tool: ev.tool,
-                                text: ev.data,
-                            },
-                        ]);
-                    } else if (ev.event === "answer") {
-                        setAnswer(ev.data);
-                    }
-                },
-                controller.signal,
-                { sessionId: agentSessionId || undefined, images: attached }
-            );
+            if (mode === "swarm") {
+                await streamSwarm(
+                    prompt,
+                    {
+                        maxSteps: 4,
+                        maxSubtasks: 5,
+                        verify: verifySwarm,
+                        sessionId: agentSessionId || undefined,
+                        images: attached,
+                    },
+                    (ev: SwarmStreamEvent) => {
+                        if (ev.event === "plan") {
+                            setSwarmTasks(
+                                ev.subtasks.map((st) => ({ ...st, status: "pending" }))
+                            );
+                        } else if (ev.event === "subtask_start") {
+                            setSwarmTasks((prev) =>
+                                prev.map((t) =>
+                                    t.id === ev.task_id ? { ...t, status: "running" } : t
+                                )
+                            );
+                            void refreshApproval();
+                        } else if (ev.event === "subtask_done") {
+                            setSwarmTasks((prev) =>
+                                prev.map((t) =>
+                                    t.id === ev.task_id
+                                        ? {
+                                            ...t,
+                                            status:
+                                                ev.status === "completed" ||
+                                                ev.status === "timeout"
+                                                    ? ev.status
+                                                    : "failed",
+                                            output: ev.output,
+                                            duration_ms: ev.duration_ms,
+                                            error: ev.error,
+                                        }
+                                        : t
+                                )
+                            );
+                        } else if (ev.event === "synthesis") {
+                            setLiveSteps((prev) => [
+                                ...prev,
+                                { kind: "thought", text: ev.data },
+                            ]);
+                        } else if (ev.event === "verification") {
+                            setLiveSteps((prev) => [
+                                ...prev,
+                                { kind: "observation", tool: "verifier", text: ev.note },
+                            ]);
+                        } else if (ev.event === "answer") {
+                            setAnswer(ev.data);
+                        }
+                    },
+                    controller.signal
+                );
+            } else {
+                await streamAgent(
+                    prompt,
+                    5,
+                    (ev: AgentStreamEvent) => {
+                        if (ev.event === "thought") {
+                            setLiveSteps((prev) => [
+                                ...prev,
+                                { kind: "thought", step: ev.step, text: ev.data },
+                            ]);
+                        } else if (ev.event === "tool_call") {
+                            const inputStr = ev.input ? JSON.stringify(ev.input) : "{}";
+                            setLiveSteps((prev) => [
+                                ...prev,
+                                {
+                                    kind: "tool_call",
+                                    step: ev.step,
+                                    tool: ev.tool,
+                                    text: `${ev.tool}(${inputStr})`,
+                                },
+                            ]);
+                            void refreshApproval();
+                        } else if (ev.event === "observation") {
+                            setLiveSteps((prev) => [
+                                ...prev,
+                                {
+                                    kind: "observation",
+                                    step: ev.step,
+                                    tool: ev.tool,
+                                    text: ev.data,
+                                },
+                            ]);
+                        } else if (ev.event === "answer") {
+                            setAnswer(ev.data);
+                        }
+                    },
+                    controller.signal,
+                    { sessionId: agentSessionId || undefined, images: attached }
+                );
+            }
         } catch (e) {
             if (!controller.signal.aborted) {
                 setError(e instanceof Error ? e.message : "The agent could not complete this task.");
@@ -192,10 +264,10 @@ export default function AgentPanel() {
             abortRef.current = null;
             void refreshApproval();
         }
-    }, [loading, refreshApproval, images, agentSessionId]);
+    }, [loading, mode, verifySwarm, refreshApproval, images, agentSessionId]);
 
     const handleStop = () => abortRef.current?.abort();
-    const hasOutput = liveSteps.length > 0 || answer !== null;
+    const hasOutput = liveSteps.length > 0 || swarmTasks.length > 0 || answer !== null;
 
     return (
         <div className="flex flex-col h-full bg-[var(--bg-primary)] text-[var(--text-primary)]">
@@ -209,12 +281,50 @@ export default function AgentPanel() {
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
                 {/* Input */}
                 <div className="space-y-3">
-                    <label
-                        htmlFor="agent-goal"
-                        className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]"
-                    >
-                        Goal / Objective
-                    </label>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <label
+                            htmlFor="agent-goal"
+                            className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]"
+                        >
+                            Goal / Objective
+                        </label>
+                        <div className="flex items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setMode("single")}
+                                aria-pressed={mode === "single"}
+                                className={`text-xs px-3 py-1 rounded-full border ${
+                                    mode === "single"
+                                        ? "border-[var(--accent)] bg-[var(--accent-muted)] text-[var(--accent)]"
+                                        : "border-[var(--border)] text-[var(--text-muted)]"
+                                }`}
+                            >
+                                Single Agent
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setMode("swarm")}
+                                aria-pressed={mode === "swarm"}
+                                className={`text-xs px-3 py-1 rounded-full border ${
+                                    mode === "swarm"
+                                        ? "border-[var(--accent)] bg-[var(--accent-muted)] text-[var(--accent)]"
+                                        : "border-[var(--border)] text-[var(--text-muted)]"
+                                }`}
+                            >
+                                Swarm (DAG)
+                            </button>
+                            {mode === "swarm" && (
+                                <label className="flex items-center gap-1.5 text-xs text-[var(--text-muted)] ml-1">
+                                    <input
+                                        type="checkbox"
+                                        checked={verifySwarm}
+                                        onChange={(e) => setVerifySwarm(e.target.checked)}
+                                    />
+                                    Verify
+                                </label>
+                            )}
+                        </div>
+                    </div>
                     <div className="flex flex-col sm:flex-row gap-3">
                         <input
                             ref={imageInputRef}
@@ -358,6 +468,57 @@ export default function AgentPanel() {
                     </div>
                 )}
 
+                {/* Swarm Subtask Plan & Status */}
+                {swarmTasks.length > 0 && (
+                    <div className="space-y-3 animate-fade-up">
+                        <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                            Swarm Plan ({swarmTasks.length}{" "}
+                            {swarmTasks.length === 1 ? "subtask" : "subtasks"})
+                        </h3>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            {swarmTasks.map((task) => {
+                                const badgeClass =
+                                    task.status === "completed"
+                                        ? "badge-success"
+                                        : task.status === "running"
+                                        ? "badge-accent"
+                                        : task.status === "pending"
+                                        ? ""
+                                        : "badge-error";
+                                return (
+                                    <div key={task.id} className="card p-4 space-y-2">
+                                        <div className="flex items-center gap-2 flex-wrap">
+                                            <span className="font-mono text-xs font-bold text-[var(--accent)]">
+                                                {task.id}
+                                            </span>
+                                            <span className="badge badge-accent">{task.role}</span>
+                                            <span className={`badge ml-auto ${badgeClass}`}>
+                                                {task.status}
+                                            </span>
+                                        </div>
+                                        <p className="text-sm font-medium text-[var(--text-primary)]">
+                                            {task.title}
+                                        </p>
+                                        {task.depends_on.length > 0 && (
+                                            <p className="text-[11px] font-mono text-[var(--text-muted)]">
+                                                depends on: {task.depends_on.join(", ")}
+                                            </p>
+                                        )}
+                                        {task.output && (
+                                            <p className="text-xs text-[var(--text-secondary)] line-clamp-3 whitespace-pre-wrap">
+                                                {task.output}
+                                            </p>
+                                        )}
+                                        {task.error && (
+                                            <p className="text-xs text-[var(--error)]">{task.error}</p>
+                                        )}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
+                )}
+
                 {/* Live Reasoning Trace */}
                 {liveSteps.length > 0 && (
                     <div className="space-y-3 animate-fade-up">
@@ -410,6 +571,7 @@ export default function AgentPanel() {
                             type="button"
                             onClick={() => {
                                 setLiveSteps([]);
+                                setSwarmTasks([]);
                                 setAnswer(null);
                                 setGoal("");
                             }}

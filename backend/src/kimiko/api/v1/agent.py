@@ -36,6 +36,13 @@ class ApprovalDecisionRequest(BaseModel):
     action_id: str
 
 
+class SwarmTaskRequest(AgentTaskRequest):
+    """Payload for running a multi-agent swarm task."""
+
+    max_subtasks: int = 5
+    verify: bool = False
+
+
 def _client_id_for(auth: dict, http_request: Request) -> str:
     return auth.get("key_id") or auth.get("user_id") or (
         http_request.client.host if http_request.client else "unknown"
@@ -218,6 +225,142 @@ async def stream_agent_task(
         except Exception as e:
             logger.error("agent_stream_failed", error=str(e))
             yield {"data": json.dumps({"event": "error", "data": str(e)})}
+        finally:
+            disconnect_event.set()
+            watcher.cancel()
+            try:
+                await watcher
+            except asyncio.CancelledError:
+                pass
+
+    return EventSourceResponse(event_generator())
+
+
+@router.get("/swarm/roles")
+async def list_swarm_roles(
+    _auth: dict = Depends(verify_api_key),
+    _rate: None = Depends(rate_limit_middleware),
+) -> dict[str, Any]:
+    """Return available specialist roles for swarm orchestration."""
+    from kimiko.agents.roles import DEFAULT_ROLES
+
+    return {"roles": [role.to_dict() for role in DEFAULT_ROLES.values()]}
+
+
+@router.post("/swarm/run")
+async def run_swarm_task(
+    body: SwarmTaskRequest,
+    http_request: Request,
+    orchestrator: RequestOrchestrator = Depends(get_orchestrator),
+    auth: dict = Depends(verify_api_key),
+    _rate: None = Depends(rate_limit_middleware),
+) -> dict[str, Any]:
+    """Execute a multi-agent swarm task (plan -> parallel DAG -> synthesize)."""
+    try:
+        client_id, request_id, session_id, user_id, lc_history = await _prepare_agent_run(
+            body, http_request, orchestrator, auth
+        )
+        await RateLimitManager.record_agent_step(client_id)
+        result = await orchestrator.swarm_orchestrator.run(
+            goal=body.goal,
+            history=lc_history,
+            images=body.images,
+            max_steps=body.max_steps,
+            max_subtasks=body.max_subtasks,
+            user_role=auth.get("role", "user"),
+            verify=body.verify,
+        )
+        await orchestrator.memory.add_message(
+            session_id,
+            Message(role=Role.ASSISTANT, content=result.answer),
+            request_id=request_id,
+            user_id=user_id,
+        )
+        for _ in range(max(0, len(result.results) - 1)):
+            await RateLimitManager.record_agent_step(client_id)
+        return {
+            "id": request_id or "unknown",
+            "goal": result.goal,
+            "answer": result.answer,
+            "plan": [t.to_dict() for t in result.plan],
+            "subtasks": [r.to_dict() for r in result.results],
+            "steps": result.trace,
+            "verification_note": result.verification_note,
+            "session_id": session_id,
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("swarm_task_failed", error=str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Swarm execution failed: {exc}",
+        ) from exc
+
+
+@router.post("/swarm/stream")
+async def stream_swarm_task(
+    body: SwarmTaskRequest,
+    http_request: Request,
+    orchestrator: RequestOrchestrator = Depends(get_orchestrator),
+    auth: dict = Depends(verify_api_key),
+    _rate: None = Depends(rate_limit_middleware),
+) -> EventSourceResponse:
+    """Stream live swarm planning, parallel subtask progress, synthesis, and answer."""
+    try:
+        client_id, request_id, session_id, user_id, lc_history = await _prepare_agent_run(
+            body, http_request, orchestrator, auth
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("swarm_stream_prepare_failed", error=str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to start swarm stream: {exc}",
+        ) from exc
+
+    disconnect_event = asyncio.Event()
+
+    async def check_disconnect() -> None:
+        while not disconnect_event.is_set():
+            if await http_request.is_disconnected():
+                disconnect_event.set()
+                return
+            await asyncio.sleep(0.5)
+
+    watcher = asyncio.create_task(check_disconnect())
+
+    async def event_generator():
+        try:
+            async with aclosing(
+                orchestrator.swarm_orchestrator.stream(
+                    goal=body.goal,
+                    history=lc_history,
+                    images=body.images,
+                    max_steps=body.max_steps,
+                    max_subtasks=body.max_subtasks,
+                    user_role=auth.get("role", "user"),
+                    verify=body.verify,
+                )
+            ) as stream_iter:
+                async for event in stream_iter:
+                    if disconnect_event.is_set():
+                        break
+                    ev_type = event.get("event")
+                    if ev_type == "subtask_start":
+                        await RateLimitManager.record_agent_step(client_id)
+                    elif ev_type == "answer":
+                        await orchestrator.memory.add_message(
+                            session_id,
+                            Message(role=Role.ASSISTANT, content=event.get("data", "")),
+                            request_id=request_id,
+                            user_id=user_id,
+                        )
+                    yield {"data": json.dumps(event)}
+        except Exception as exc:
+            logger.error("swarm_stream_failed", error=str(exc))
+            yield {"data": json.dumps({"event": "error", "data": str(exc)})}
         finally:
             disconnect_event.set()
             watcher.cancel()

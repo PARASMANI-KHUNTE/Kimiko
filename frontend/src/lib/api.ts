@@ -571,6 +571,92 @@ export async function streamAgent(
     }
 }
 
+export interface SwarmSubtaskPlan {
+    id: string;
+    title: string;
+    goal: string;
+    role: string;
+    depends_on: string[];
+}
+
+export type SwarmStreamEvent =
+    | { event: "plan"; subtasks: SwarmSubtaskPlan[] }
+    | { event: "wave_start"; wave: number; task_ids: string[] }
+    | { event: "subtask_start"; task_id: string; title: string; role: string; depends_on: string[] }
+    | {
+        event: "subtask_done";
+        task_id: string;
+        title: string;
+        role: string;
+        status: string;
+        output: string;
+        steps: string[];
+        duration_ms: number;
+        error?: string | null;
+    }
+    | { event: "synthesis"; data: string }
+    | { event: "verification"; note: string }
+    | { event: "answer"; data: string; steps?: string[] }
+    | { event: "error"; data: string }
+    | { event: "done" };
+
+export async function streamSwarm(
+    goal: string,
+    options: {
+        maxSteps?: number;
+        maxSubtasks?: number;
+        verify?: boolean;
+        sessionId?: string;
+        images?: string[];
+    },
+    onEvent: (event: SwarmStreamEvent) => void,
+    signal?: AbortSignal
+): Promise<void> {
+    const resp = await fetch(`${API_BASE}/api/v1/agent/swarm/stream`, {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({
+            goal,
+            max_steps: options.maxSteps ?? 4,
+            max_subtasks: options.maxSubtasks ?? 5,
+            verify: options.verify ?? false,
+            ...(options.sessionId ? { session_id: options.sessionId } : {}),
+            ...(options.images && options.images.length > 0 ? { images: options.images } : {}),
+        }),
+        signal,
+    });
+
+    if (!resp.ok) throw new Error(await describeError(resp));
+
+    let sawDone = false;
+    for await (const payload of readSsePayloads(resp)) {
+        if (payload === "[DONE]") {
+            sawDone = true;
+            onEvent({ event: "done" });
+            return;
+        }
+        let obj: SwarmStreamEvent;
+        try {
+            obj = JSON.parse(payload) as SwarmStreamEvent;
+        } catch {
+            continue;
+        }
+        if (obj?.event === "error") {
+            throw new Error(typeof obj.data === "string" ? obj.data : "Swarm stream error");
+        }
+        if (obj?.event) {
+            onEvent(obj);
+            if (obj.event === "done") {
+                sawDone = true;
+                return;
+            }
+        }
+    }
+    if (!sawDone && !signal?.aborted) {
+        throw new Error("Swarm stream ended unexpectedly before completion.");
+    }
+}
+
 export async function transcribeAudio(audioBlob: Blob): Promise<string> {
     const form = new FormData();
     form.append("file", audioBlob, "recording.webm");
