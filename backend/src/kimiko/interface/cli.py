@@ -298,6 +298,34 @@ def plugins():
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#  TUI (full-screen Codex/OpenCode-style panel)
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+@app.command()
+def tui(
+    model: str = typer.Option(settings.default_model, help="Initial model to use."),
+    mode: str = typer.Option("chat", help="Initial mode: chat, agent, or swarm."),
+    session: str = typer.Option("tui-session", help="Session ID for memory."),
+    api_url: str = typer.Option(API_URL, help="Kimiko API base URL (ending in /v1)."),
+):
+    """Launch the full-screen interactive Kimiko TUI chat panel."""
+    try:
+        from kimiko.interface.tui import KimikoTUI
+    except ImportError as exc:
+        console.print(f"[red]Error: TUI dependencies not installed ({exc}).[/red]")
+        console.print('[yellow]Run: pip install -e ".[tui]"[/yellow]')
+        raise typer.Exit(code=1) from exc
+
+    tui_app = KimikoTUI(
+        api_url=api_url,
+        headers=_get_headers(),
+        model=model,
+        mode=mode,
+        session_id=session,
+    )
+    tui_app.run()
+
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 #  OS AGENT (Ctrl+Space assistant)
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 @app.command()
