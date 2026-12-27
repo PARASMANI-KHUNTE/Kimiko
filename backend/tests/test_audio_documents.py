@@ -41,6 +41,31 @@ def test_synthesize_accepts_json_body(monkeypatch):
     assert bad.status_code == 422
 
 
+def test_synthesize_returns_503_when_piper_unavailable(monkeypatch):
+    async def _failing_synth(_text: str):
+        raise RuntimeError("piper-tts is not installed")
+        yield b""  # pragma: no cover
+
+    monkeypatch.setattr(audio.voice_engine, "synthesize", _failing_synth)
+    client = TestClient(_make_audio_app())
+
+    resp = client.post("/v1/audio/synthesize", json={"text": "hello"})
+    assert resp.status_code == 503
+    assert "piper-tts" in resp.json()["detail"]
+
+
+def test_synthesize_returns_503_on_empty_stream(monkeypatch):
+    async def _empty_synth(_text: str):
+        if False:
+            yield b""
+
+    monkeypatch.setattr(audio.voice_engine, "synthesize", _empty_synth)
+    client = TestClient(_make_audio_app())
+
+    resp = client.post("/v1/audio/synthesize", json={"text": "hello"})
+    assert resp.status_code == 503
+
+
 @pytest.mark.asyncio
 async def test_voice_engine_transcribe_uses_to_thread(monkeypatch):
     from kimiko.services.voice_engine import VoiceEngine
