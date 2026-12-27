@@ -126,3 +126,62 @@ def test_unsupported_action_returns_error(monkeypatch):
     executor = ae.AutomationExecutor()
     result = executor.execute("unknown_action", {})
     assert "Unsupported automation action" in result
+
+
+def test_app_open_rejects_unlisted_executable_and_metachars(monkeypatch):
+    monkeypatch.setattr(ae, "Application", object())
+    executor = ae.AutomationExecutor()
+    assert "not in the automation allowlist" in executor.execute(
+        "app_open", {"path": "powershell.exe"}
+    )
+    assert "Forbidden character" in executor.execute(
+        "app_open", {"path": "notepad.exe", "args": "a.txt && calc.exe"}
+    )
+
+
+def test_app_type_escapes_special_send_keys_chars(monkeypatch):
+    sent = {}
+
+    def fake_send_keys(keys, with_spaces):
+        sent["keys"] = keys
+        sent["with_spaces"] = with_spaces
+
+    monkeypatch.setattr(ae, "Application", object())
+    monkeypatch.setattr(ae, "send_keys", fake_send_keys)
+
+    executor = ae.AutomationExecutor()
+    executor.execute("app_type", {"keys": "^c %{F4} {ENTER}"})
+    assert sent["keys"] == "{^}c {%}{{}F4{}} {{}ENTER{}}"
+
+
+def test_app_click_escapes_title_re(monkeypatch):
+    capture = {}
+
+    class FakeElement:
+        def click_input(self):
+            return None
+
+    class FakeWindow:
+        def set_focus(self):
+            return None
+
+        def window_text(self):
+            return "App"
+
+        def child_window(self, **kwargs):
+            capture.update(kwargs)
+            return FakeElement()
+
+    class FakeDesktop:
+        def __init__(self, backend):
+            pass
+
+        def windows(self, title_re, visible_only):
+            return [FakeWindow()]
+
+    monkeypatch.setattr(ae, "Application", object())
+    monkeypatch.setattr(ae, "Desktop", FakeDesktop)
+
+    executor = ae.AutomationExecutor()
+    executor.execute("app_click", {"title": "App", "title_re": "Save (As)+"})
+    assert capture["title_re"] == r"Save\ \(As\)\+"

@@ -106,11 +106,33 @@ ALLOWED_BRIDGE_ROOTS = [
 ] or [os.path.realpath(os.path.expanduser("~")), os.path.realpath(os.getcwd())]
 
 
+_SENSITIVE_DIR_NAMES = {".ssh", ".aws", ".gnupg", ".kube", ".azure", "gcloud"}
+_SENSITIVE_FILE_NAMES = {"id_rsa", "id_ed25519", "id_ecdsa", "credentials", ".netrc"}
+_ALLOWED_ENV_TEMPLATES = {".env.example", ".env.template", ".env.sample"}
+
+
+def _is_sensitive_path(real_path: str) -> bool:
+    """Block credential directories and secret files even inside allowed roots."""
+    parts = [p.lower() for p in re.split(r"[\\/]+", real_path) if p]
+    if any(p in _SENSITIVE_DIR_NAMES for p in parts):
+        return True
+    if parts:
+        name = parts[-1]
+        if name in _SENSITIVE_FILE_NAMES:
+            return True
+        if (name == ".env" or name.startswith(".env.")) and name not in _ALLOWED_ENV_TEMPLATES:
+            return True
+    return False
+
+
 def _is_bridge_path_safe(path: str) -> bool:
-    """Verify ``path`` resolves inside one of ``ALLOWED_BRIDGE_ROOTS``."""
+    """Verify ``path`` resolves inside ``ALLOWED_BRIDGE_ROOTS`` and is not sensitive."""
     if not isinstance(path, str) or not path.strip():
         return False
-    real_path = os.path.normcase(os.path.realpath(path))
+    resolved = os.path.realpath(path)
+    if _is_sensitive_path(resolved):
+        return False
+    real_path = os.path.normcase(resolved)
     for root in ALLOWED_BRIDGE_ROOTS:
         norm_root = os.path.normcase(root)
         try:
@@ -122,27 +144,29 @@ def _is_bridge_path_safe(path: str) -> bool:
 
 
 def _get_pending_suggestion():
-    for suggestion in reversed(STATE["suggestions"]):
-        if suggestion.get("status") == "pending":
-            return suggestion
+    with STATE_LOCK:
+        for suggestion in reversed(STATE["suggestions"]):
+            if suggestion.get("status") == "pending":
+                return dict(suggestion)
     return None
 
 
 def _dismiss_suggestion(suggestion_id=None):
-    if suggestion_id:
-        for suggestion in STATE["suggestions"]:
-            if suggestion.get("id") == suggestion_id and suggestion.get("status") == "pending":
+    with STATE_LOCK:
+        if suggestion_id:
+            for suggestion in STATE["suggestions"]:
+                if suggestion.get("id") == suggestion_id and suggestion.get("status") == "pending":
+                    suggestion["status"] = "dismissed"
+                    suggestion["dismissed_at"] = int(time.time())
+                    return suggestion_id
+            return None
+
+        for suggestion in reversed(STATE["suggestions"]):
+            if suggestion.get("status") == "pending":
                 suggestion["status"] = "dismissed"
                 suggestion["dismissed_at"] = int(time.time())
-                return suggestion_id
+                return suggestion.get("id")
         return None
-
-    pending = _get_pending_suggestion()
-    if not pending:
-        return None
-    pending["status"] = "dismissed"
-    pending["dismissed_at"] = int(time.time())
-    return pending.get("id")
 
 
 class InsightEngine:
@@ -192,29 +216,31 @@ class InsightEngine:
             return
         self._last_seen[signature] = now
 
-        pending_same_kind = [
-            s for s in STATE["suggestions"]
-            if s.get("status") == "pending" and s.get("kind") == pattern["kind"]
-        ]
-        if pending_same_kind:
-            return
+        with STATE_LOCK:
+            pending_same_kind = [
+                s for s in STATE["suggestions"]
+                if s.get("status") == "pending" and s.get("kind") == pattern["kind"]
+            ]
+            if pending_same_kind:
+                return
 
-        suggestion = {
-            "id": str(uuid.uuid4())[:8],
-            "kind": pattern["kind"],
-            "title": pattern["title"],
-            "message": pattern["message"],
-            "matched_text": matched_text[:240],
-            "suggested_query": pattern["suggested_query"],
-            "created_at": int(now),
-            "status": "pending",
-        }
-        STATE["suggestions"].append(suggestion)
-        STATE["suggestions"] = STATE["suggestions"][-self.max_suggestions:]
+            suggestion = {
+                "id": str(uuid.uuid4())[:8],
+                "kind": pattern["kind"],
+                "title": pattern["title"],
+                "message": pattern["message"],
+                "matched_text": matched_text[:240],
+                "suggested_query": pattern["suggested_query"],
+                "created_at": int(now),
+                "status": "pending",
+            }
+            STATE["suggestions"].append(suggestion)
+            STATE["suggestions"] = STATE["suggestions"][-self.max_suggestions:]
 
     def scan_once(self):
-        visible_text = (STATE.get("screen_details", {}) or {}).get("visible_text", "") or ""
-        clipboard = STATE.get("clipboard", "") or ""
+        with STATE_LOCK:
+            visible_text = (STATE.get("screen_details", {}) or {}).get("visible_text", "") or ""
+            clipboard = STATE.get("clipboard", "") or ""
         candidate = f"{visible_text}\n{clipboard}"
         if not candidate.strip():
             return
@@ -409,30 +435,37 @@ class ContextServer(BaseHTTPRequestHandler):
         path = parsed.path
 
         if path == "/context":
-            self._json_response({
-                "window": STATE["active_window"],
-                "clipboard": STATE["clipboard"][:200],
-                "resources": STATE["resources"],
-            })
+            with STATE_LOCK:
+                payload = {
+                    "window": STATE["active_window"],
+                    "clipboard": STATE["clipboard"][:200],
+                    "resources": dict(STATE["resources"]),
+                }
+            self._json_response(payload)
 
         elif path == "/context/full":
-            self._json_response({
-                "window": STATE["active_window"],
-                "clipboard": STATE["clipboard"],
-                "resources": STATE["resources"],
-                "screen": STATE["screen_details"],
-            })
+            with STATE_LOCK:
+                payload = {
+                    "window": STATE["active_window"],
+                    "clipboard": STATE["clipboard"],
+                    "resources": dict(STATE["resources"]),
+                    "screen": dict(STATE["screen_details"]),
+                }
+            self._json_response(payload)
 
         elif path.startswith("/approval/result/"):
             action_id = path.split("/")[-1]
-            result = STATE["action_results"].get(action_id)
+            with STATE_LOCK:
+                result = STATE["action_results"].get(action_id)
             if result:
                 self._json_response(result)
             else:
                 self._json_response({"error": "Action result not found"}, 404)
 
         elif path == "/terminal/history":
-            self._json_response({"history": STATE["terminal_history"]})
+            with STATE_LOCK:
+                history = list(STATE["terminal_history"])
+            self._json_response({"history": history})
 
         elif path == "/files/list":
             query = parse_qs(parsed.query)
@@ -468,16 +501,20 @@ class ContextServer(BaseHTTPRequestHandler):
                 self._json_response({"error": str(e)}, 500)
 
         elif path == "/system":
-            self._json_response({
-                "monitors": [{k: v for k, v in m.items() if k != "thumbnail"} for m in STATE["monitors"]],
-                "processes": STATE["processes"],
-                "resources": STATE["resources"],
-                "active_window": STATE["active_window"],
-            })
+            with STATE_LOCK:
+                payload = {
+                    "monitors": [{k: v for k, v in m.items() if k != "thumbnail"} for m in STATE["monitors"]],
+                    "processes": list(STATE["processes"]),
+                    "resources": dict(STATE["resources"]),
+                    "active_window": STATE["active_window"],
+                }
+            self._json_response(payload)
 
         elif path == "/monitors":
             # Returns monitors WITH thumbnails
-            self._json_response({"monitors": STATE["monitors"]})
+            with STATE_LOCK:
+                monitors = list(STATE["monitors"])
+            self._json_response({"monitors": monitors})
 
         elif path == "/memories":
             # Proxy to Kimiko API for stored facts
@@ -495,8 +532,9 @@ class ContextServer(BaseHTTPRequestHandler):
                 self._json_response({"facts": [], "error": str(e)})
 
         elif path == "/history":
-            # (Keep existing implementation)
-            pass
+            with STATE_LOCK:
+                history = list(STATE["terminal_history"])
+            self._json_response({"history": history})
 
         elif path == "/approval/pending":
             if not self._is_ui_authorized():
@@ -514,9 +552,19 @@ class ContextServer(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._is_authorized():
             return self._json_response({"error": "unauthorized"}, 401)
-        content_length = int(self.headers.get('Content-Length', 0))
+        try:
+            content_length = int(self.headers.get("Content-Length", 0))
+        except (TypeError, ValueError):
+            return self._json_response({"error": "Invalid Content-Length"}, 400)
+        if content_length < 0 or content_length > 10 * 1024 * 1024:
+            return self._json_response({"error": "Invalid Content-Length"}, 400)
         post_data = self.rfile.read(content_length) if content_length > 0 else b"{}"
-        payload = json.loads(post_data) if post_data else {}
+        try:
+            payload = json.loads(post_data) if post_data else {}
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return self._json_response({"error": "Invalid JSON body"}, 400)
+        if not isinstance(payload, dict):
+            return self._json_response({"error": "JSON body must be an object"}, 400)
 
         if self.path == "/query":
             q = payload.get("query")
@@ -559,7 +607,8 @@ class ContextServer(BaseHTTPRequestHandler):
                 return self._json_response({"error": "Invalid path or content"}, 400)
             if not _is_bridge_path_safe(f_path):
                 return self._json_response({"error": "Access denied: path outside allowed roots"}, 403)
-            action_id = self._queue_action("file_write", path=f_path, content=content)
+            with STATE_LOCK:
+                action_id = self._queue_action("file_write", path=f_path, content=content)
             self._json_response({"action_id": action_id, "status": "pending"})
 
         elif self.path == "/powershell/run":
@@ -631,7 +680,8 @@ class ContextServer(BaseHTTPRequestHandler):
         elif self.path == "/automation/run":
             action = payload.get("action")
             params = payload.get("params", {})
-            action_id = self._queue_action("automation", action=action, params=params)
+            with STATE_LOCK:
+                action_id = self._queue_action("automation", action=action, params=params)
             self._json_response({"action_id": action_id, "status": "pending"})
 
         elif self.path == "/approval/confirm":
@@ -657,8 +707,15 @@ class ContextServer(BaseHTTPRequestHandler):
             result_data = None
 
             if action["type"] == "terminal":
-                exec_kwargs = {"cwd": action["cwd"]} if action.get("cwd") else {}
-                result = CommandExecutor.execute(action["command"], **exec_kwargs)
+                exec_kwargs = {"path_validator": _is_bridge_path_safe}
+                if action.get("cwd"):
+                    exec_kwargs["cwd"] = action["cwd"]
+                try:
+                    result = CommandExecutor.execute(action["command"], **exec_kwargs)
+                except TypeError:
+                    # Backwards compatibility for callers/fakes accepting only (command, cwd?)
+                    fallback_kwargs = {"cwd": action["cwd"]} if action.get("cwd") else {}
+                    result = CommandExecutor.execute(action["command"], **fallback_kwargs)
                 result_data = {
                     "stdout": result.get("stdout", ""),
                     "stderr": result.get("stderr", ""),
@@ -778,14 +835,16 @@ class HotkeyManager:
         """Capture active window, clipboard, and screenshots/context of all monitors."""
         try:
             win = gw.getActiveWindow()
-            STATE["active_window"] = win.title if win else "Unknown"
+            active_window = win.title if win else "Unknown"
         except Exception:
-            STATE["active_window"] = "Unknown"
+            active_window = "Unknown"
 
         clip = pyperclip.paste()
         for p in SENSITIVE_PATTERNS:
             clip = re.sub(p, "[REDACTED]", clip)
-        STATE["clipboard"] = clip
+        with STATE_LOCK:
+            STATE["active_window"] = active_window
+            STATE["clipboard"] = clip
 
         try:
             with mss.mss() as sct:
@@ -802,31 +861,38 @@ class HotkeyManager:
                         "height": mon["height"],
                         "thumbnail": ImageProcessor.process(img, max_width=320)
                     })
-                STATE["monitors"] = monitors_data
 
                 # 2. Primary Monitor Full Screenshot (for LLM)
                 primary_img = sct.grab(sct.monitors[1])
-                STATE["screenshot"] = ImageProcessor.process(primary_img)
+                screenshot = ImageProcessor.process(primary_img)
 
                 # 3. OCR & UI Tree (Primary Monitor)
                 pil_img = Image.frombytes("RGB", primary_img.size, primary_img.bgra, "raw", "BGRX")
                 try:
-                    STATE["screen_details"]["visible_text"] = ScreenContextEngine.extract_text_pil(pil_img)
+                    visible_text = ScreenContextEngine.extract_text_pil(pil_img)
                 except Exception:
-                    STATE["screen_details"]["visible_text"] = "[OCR Failed]"
+                    visible_text = "[OCR Failed]"
 
-                STATE["screen_details"]["ui_elements"] = ScreenContextEngine.get_ui_elements()
-                STATE["screen_details"]["active_app"] = STATE["active_window"]
+                ui_elements = ScreenContextEngine.get_ui_elements()
+                with STATE_LOCK:
+                    STATE["monitors"] = monitors_data
+                    STATE["screenshot"] = screenshot
+                    STATE["screen_details"]["visible_text"] = visible_text
+                    STATE["screen_details"]["ui_elements"] = ui_elements
+                    STATE["screen_details"]["active_app"] = active_window
 
         except Exception as e:
             print(f"Capture Error: {e}")
-            STATE["screenshot"] = None
+            with STATE_LOCK:
+                STATE["screenshot"] = None
 
     def _refresh_live_screen_details(self):
         """Lightweight refresh for proactive insight scanning."""
         try:
             win = gw.getActiveWindow()
-            STATE["active_window"] = win.title if win else STATE["active_window"]
+            if win:
+                with STATE_LOCK:
+                    STATE["active_window"] = win.title
         except Exception:
             pass
 
@@ -836,8 +902,10 @@ class HotkeyManager:
                     return
                 primary_img = sct.grab(sct.monitors[1])
                 pil_img = Image.frombytes("RGB", primary_img.size, primary_img.bgra, "raw", "BGRX")
-                STATE["screen_details"]["visible_text"] = ScreenContextEngine.extract_text_pil(pil_img)
-                STATE["screen_details"]["active_app"] = STATE["active_window"]
+                visible_text = ScreenContextEngine.extract_text_pil(pil_img)
+                with STATE_LOCK:
+                    STATE["screen_details"]["visible_text"] = visible_text
+                    STATE["screen_details"]["active_app"] = STATE["active_window"]
         except Exception:
             pass
 
@@ -849,9 +917,13 @@ class HotkeyManager:
         tick = 0
         while True:
             try:
-                STATE["processes"] = SystemContext.get_processes(max_count=10)
-                STATE["resources"] = SystemContext.get_resources()
-                STATE["monitors"] = SystemContext.get_monitors()
+                procs = SystemContext.get_processes(max_count=10)
+                resources = SystemContext.get_resources()
+                monitors = SystemContext.get_monitors()
+                with STATE_LOCK:
+                    STATE["processes"] = procs
+                    STATE["resources"] = resources
+                    STATE["monitors"] = monitors
                 tick += 1
                 if tick % 2 == 0:
                     self._refresh_live_screen_details()
@@ -862,17 +934,24 @@ class HotkeyManager:
     # ── Kimiko API Call ──
     def call_kimiko(self, query):
         print(f"DEBUG: Calling Kimiko API at {self.api_url}")
+        with STATE_LOCK:
+            active_window = STATE["active_window"]
+            clipboard = STATE["clipboard"]
+            screenshot = STATE["screenshot"]
+            session_id = STATE["session_id"]
+            resources = dict(STATE["resources"])
+            monitor_count = len(STATE["monitors"])
         payload = {
-            "message": f"Context: {STATE['active_window']} | Clipboard: {STATE['clipboard']}\n\nQuery: {query}",
+            "message": f"Context: {active_window} | Clipboard: {clipboard}\n\nQuery: {query}",
             "model": settings.os_model,
-            "images": [STATE["screenshot"]] if STATE["screenshot"] else [],
+            "images": [screenshot] if screenshot else [],
             "user_id": OS_USER_ID,
-            "session_id": STATE["session_id"],
+            "session_id": session_id,
             "metadata": {
-                "active_window": STATE["active_window"],
-                "resource_usage": STATE["resources"],
-                "monitor_count": len(STATE["monitors"])
-            }
+                "active_window": active_window,
+                "resource_usage": resources,
+                "monitor_count": monitor_count,
+            },
         }
         headers = {"X-API-Key": self.api_key}
 
@@ -884,13 +963,16 @@ class HotkeyManager:
                     data = resp.json()
                     msg = data.get("message", {})
                     content = msg.get("content", "No content returned.")
-                    STATE["last_response"] = content
+                    with STATE_LOCK:
+                        STATE["last_response"] = content
                 else:
                     print(f"DEBUG: API Error: {resp.text[:200]}")
-                    STATE["last_response"] = f"Error {resp.status_code}: {resp.text[:100]}..."
+                    with STATE_LOCK:
+                        STATE["last_response"] = f"Error {resp.status_code}: {resp.text[:100]}..."
         except Exception as e:
             print(f"DEBUG: Connection Error: {e}")
-            STATE["last_response"] = f"Connection Error: {str(e)}"
+            with STATE_LOCK:
+                STATE["last_response"] = f"Connection Error: {str(e)}"
 
     # ── Trigger (Hotkey Pressed) ──
     def trigger(self):

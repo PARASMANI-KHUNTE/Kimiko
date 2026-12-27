@@ -3,17 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from typing import Any
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 
 def get_os_bridge_headers() -> dict[str, str]:
     """Build auth headers for the local OS bridge if a token is configured."""
     from kimiko.config import get_settings
 
-    token = get_settings().os_bridge_token or os.environ.get("KIMIKO_OS_BRIDGE_TOKEN", "")
+    token = (
+        get_settings().os_bridge_token
+        or os.environ.get("KIMIKO_OS_BRIDGE_TOKEN", "")
+        or os.environ.get("KIMIKO_OS_AGENT_TOKEN", "")
+    )
+    if not token:
+        logger.warning("KIMIKO_OS_BRIDGE_TOKEN is not set; OS bridge requests will be rejected.")
     return {"X-Kimiko-Bridge-Token": token} if token else {}
 
 

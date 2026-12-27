@@ -54,38 +54,41 @@ class ScreenContextEngine:
             return f"[Error in OCR PIL: {str(e)}]"
 
     @staticmethod
+    def _traverse_ui_elements() -> list[dict[str, Any]]:
+        elements = []
+        active_window = auto.GetForegroundControl()
+        if not active_window:
+            return []
+
+        def traverse(control, depth=0):
+            if depth > 2:
+                return
+            control_type = control.ControlTypeName
+            if control_type in ["ButtonControl", "EditControl", "ListItemControl", "MenuItemControl", "TextControl"]:
+                rect = control.BoundingRectangle
+                elements.append({
+                    "name": control.Name,
+                    "type": control_type,
+                    "rect": [rect.left, rect.top, rect.right, rect.bottom]
+                })
+            for child in control.GetChildren():
+                traverse(child, depth + 1)
+
+        traverse(active_window)
+        return elements[:50]  # Limit for token budget
+
+    @staticmethod
     def get_ui_elements() -> list[dict[str, Any]]:
         """Extract visible UI elements using Windows uiautomation."""
-        elements = []
         try:
-            # Get the focused/active window
-            active_window = auto.GetForegroundControl()
-            if not active_window:
-                return []
-
-            # Traverse child elements (depth=2 for performance)
-            def traverse(control, depth=0):
-                if depth > 2:
-                    return
-
-                # Filter for useful elements: Buttons, Edits, ListItems, MenuItem
-                control_type = control.ControlTypeName
-                if control_type in ["ButtonControl", "EditControl", "ListItemControl", "MenuItemControl", "TextControl"]:
-                    rect = control.BoundingRectangle
-                    elements.append({
-                        "name": control.Name,
-                        "type": control_type,
-                        "rect": [rect.left, rect.top, rect.right, rect.bottom]
-                    })
-
-                for child in control.GetChildren():
-                    traverse(child, depth + 1)
-
-            traverse(active_window)
+            initializer = getattr(auto, "UIAutomationInitializerInThread", None)
+            if initializer is not None:
+                with initializer():
+                    return ScreenContextEngine._traverse_ui_elements()
+            return ScreenContextEngine._traverse_ui_elements()
         except Exception as e:
             logger.error(f"UI Automation Error: {e}")
-
-        return elements[:50] # Limit for token budget
+            return []
 
     @staticmethod
     def get_full_context(screenshot_path: str | None = None) -> dict[str, Any]:
