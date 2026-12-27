@@ -76,12 +76,14 @@ STATE = {
     "processes": [],           # Top processes [{name, pid, cpu, memory}]
     "resources": {},           # {cpu, ram, disk}
     "screen_details": {},      # {visible_text, ui_elements, active_app}
-    "pending_action": None,    # {id, type, command, content, status}
+    "pending_action": None,    # Legacy active action slot (kept in sync with pending_actions)
+    "pending_actions": {},     # {action_id: action_dict} multi-action approval queue
     "action_results": {},      # {action_id: {stdout, stderr, success, exit_code}}
     "terminal_history": [],    # List of {command, timestamp, status, result_preview}
     "suggestions": [],         # Proactive suggestions queue
     "last_response": "",
     "query": None,
+    "query_queue": [],         # FIFO queue of {id, query} for concurrent requests
     "session_id": "os-assistant",
 }
 
@@ -397,19 +399,39 @@ class ContextServer(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(data).encode())
 
     def _queue_action(self, action_type, **details):
-        """Create a pending action with a server-generated confirmation secret."""
+        """Create a pending action in the ID-keyed queue with a server-generated secret."""
         action_id = str(uuid.uuid4())[:8]
-        STATE["pending_action"] = {
+        entry = {
             "id": action_id,
             "confirm_token": secrets.token_urlsafe(24),
             "type": action_type,
             **details,
             "status": "pending",
         }
+        STATE.setdefault("pending_actions", {})[action_id] = entry
+        STATE["pending_action"] = entry
         return action_id
 
-    def _confirmation_valid(self, payload):
-        pending = STATE["pending_action"]
+    def _resolve_target_action(self, payload):
+        """Locate the queued action targeted by ``action_id`` or legacy active slot."""
+        action_id = payload.get("action_id")
+        queue = STATE.setdefault("pending_actions", {})
+        if action_id and action_id in queue:
+            return queue[action_id]
+        return STATE["pending_action"]
+
+    def _remove_action(self, action_id):
+        """Remove a finished action from the queue and promote the next pending item."""
+        queue = STATE.setdefault("pending_actions", {})
+        queue.pop(action_id, None)
+        if STATE["pending_action"] and STATE["pending_action"].get("id") == action_id:
+            STATE["pending_action"] = next(iter(queue.values()), None)
+        elif STATE["pending_action"] is None and queue:
+            STATE["pending_action"] = next(iter(queue.values()), None)
+
+    def _confirmation_valid(self, payload, pending=None):
+        if pending is None:
+            pending = self._resolve_target_action(payload)
         token = payload.get("confirm_token", "")
         return (
             bool(pending)
@@ -542,6 +564,13 @@ class ContextServer(BaseHTTPRequestHandler):
             with STATE_LOCK:
                 pending = STATE["pending_action"]
             self._json_response({"pending": pending})
+
+        elif path == "/approval/queue":
+            if not self._is_ui_authorized():
+                return self._json_response({"error": "ui approval token required"}, 403)
+            with STATE_LOCK:
+                actions = list(STATE.setdefault("pending_actions", {}).values())
+            self._json_response({"actions": actions})
 
         elif path == "/suggestions/pending":
             self._json_response({"pending": _get_pending_suggestion()})
@@ -688,10 +717,10 @@ class ContextServer(BaseHTTPRequestHandler):
             if not self._is_ui_authorized():
                 return self._json_response({"error": "ui approval token required"}, 403)
             with STATE_LOCK:
-                pending = STATE["pending_action"]
+                pending = self._resolve_target_action(payload)
                 if pending and pending.get("status") == "executing":
                     return self._json_response({"error": "Action already executing"}, 409)
-                if not self._confirmation_valid(payload):
+                if not self._confirmation_valid(payload, pending=pending):
                     return self._json_response({"error": "Invalid confirmation token"}, 400)
                 if pending["type"] == "powershell":
                     supplied_hash = payload.get("payload_hash", "")
@@ -730,7 +759,7 @@ class ContextServer(BaseHTTPRequestHandler):
                         "status": "success" if result_data["success"] else "error",
                         "result_preview": (result_data["stdout"] or result_data["stderr"])[:100]
                     })
-                    STATE["pending_action"] = None
+                    self._remove_action(action_id)
                 self._json_response({"success": True, "result": result})
 
             elif action["type"] == "powershell":
@@ -769,7 +798,7 @@ class ContextServer(BaseHTTPRequestHandler):
                         "status": "success" if result_data["success"] else "error",
                         "result_preview": (result_data.get("stdout") or result_data.get("stderr") or "")[:100],
                     })
-                    STATE["pending_action"] = None
+                    self._remove_action(action_id)
                 self._json_response({"success": result_data["success"], "result": result_data})
 
             elif action["type"] == "file_write":
@@ -777,7 +806,7 @@ class ContextServer(BaseHTTPRequestHandler):
                 result_data = {"success": success}
                 with STATE_LOCK:
                     STATE["action_results"][action_id] = result_data
-                    STATE["pending_action"] = None
+                    self._remove_action(action_id)
                 self._json_response({"success": success})
 
             elif action["type"] == "automation":
@@ -786,19 +815,19 @@ class ContextServer(BaseHTTPRequestHandler):
                 result_data = {"result": result, "success": "Error" not in result}
                 with STATE_LOCK:
                     STATE["action_results"][action_id] = result_data
-                    STATE["pending_action"] = None
+                    self._remove_action(action_id)
                 self._json_response({"success": True, "result": result})
 
         elif self.path == "/approval/deny":
             if not self._is_ui_authorized():
                 return self._json_response({"error": "ui approval token required"}, 403)
             with STATE_LOCK:
-                if not self._confirmation_valid(payload):
+                pending = self._resolve_target_action(payload)
+                if not self._confirmation_valid(payload, pending=pending):
                     return self._json_response({"error": "Invalid confirmation token"}, 400)
-                action = STATE["pending_action"]
-                if action:
-                    STATE["action_results"][action["id"]] = {"denied": True, "success": False}
-                STATE["pending_action"] = None
+                if pending:
+                    STATE["action_results"][pending["id"]] = {"denied": True, "success": False}
+                    self._remove_action(pending["id"])
             self._json_response({"success": True})
 
         elif self.path == "/suggestions/dismiss":
@@ -1005,9 +1034,14 @@ class HotkeyManager:
     # ── Query Watcher ──
     def watch_queries(self):
         while True:
+            q = None
             with STATE_LOCK:
-                q = STATE["query"]
-                if q:
+                queue = STATE.setdefault("query_queue", [])
+                if queue:
+                    item = queue.pop(0)
+                    q = item.get("query") if isinstance(item, dict) else item
+                elif STATE["query"]:
+                    q = STATE["query"]
                     STATE["query"] = None
             if q:
                 self.call_kimiko(q)

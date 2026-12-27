@@ -124,7 +124,7 @@ class FileSystemTool(BaseTool):
             return f"Error: File '{path}' does not exist."
 
         if os.path.isdir(path):
-            return f"Error: '{path}' is a directory. Use list_dir (not yet implemented)."
+            return f"Error: '{path}' is a directory. Use list_dir instead."
 
         try:
             with open(path, encoding="utf-8") as f:
@@ -132,3 +132,60 @@ class FileSystemTool(BaseTool):
             return content
         except Exception as e:
             return f"Error reading file: {str(e)}"
+
+
+class ListDirInput(BaseModel):
+    path: str = Field(..., description="Relative or absolute path to the directory.")
+
+
+class ListDirTool(BaseTool):
+    """Read-only directory listing with path sandboxing."""
+
+    def __init__(self, allowed_paths: list[str]) -> None:
+        super().__init__(
+            name="list_dir",
+            description="List entries in a directory from the local system (Read-Only).",
+            capabilities=["file_system"],
+        )
+        self.allowed_paths = [os.path.realpath(p) for p in allowed_paths]
+
+    @property
+    def args_schema(self) -> type[BaseModel]:
+        return ListDirInput
+
+    def _is_safe(self, path: str) -> bool:
+        if not self.allowed_paths:
+            return False
+        real_path = os.path.normcase(os.path.realpath(path))
+        for allowed in self.allowed_paths:
+            norm_allowed = os.path.normcase(allowed)
+            try:
+                if os.path.commonpath([real_path, norm_allowed]) == norm_allowed:
+                    return True
+            except ValueError:
+                continue
+        return False
+
+    async def run(self, path: str) -> str:
+        if not self._is_safe(path):
+            return f"Error: Access denied to path '{path}'. Outside of sandbox."
+
+        if not os.path.exists(path):
+            return f"Error: Directory '{path}' does not exist."
+
+        if not os.path.isdir(path):
+            return f"Error: '{path}' is not a directory. Use read_file instead."
+
+        try:
+            entries = []
+            with os.scandir(path) as it:
+                for entry in it:
+                    entries.append((not entry.is_dir(), entry.name))
+            entries.sort(key=lambda item: (item[0], item[1].lower()))
+            if not entries:
+                return "(empty directory)"
+            return "\n".join(
+                f"[{'FILE' if is_file else 'DIR'}] {name}" for is_file, name in entries
+            )
+        except Exception as e:
+            return f"Error listing directory: {str(e)}"

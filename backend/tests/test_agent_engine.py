@@ -235,3 +235,120 @@ def test_tool_executor_is_path_safe_normalizes_case(tmp_path):
         assert executor.is_path_safe(str(target).upper()) is True
     else:
         assert executor.is_path_safe(str(target).lower()) is False
+
+
+@pytest.mark.asyncio()
+async def test_reason_uses_registry_schemas_and_handles_native_tool_calls(monkeypatch):
+    from pydantic import BaseModel
+
+    from kimiko.tools.base import BaseTool
+    from kimiko.tools.registry import ToolRegistry
+
+    class _CalcArgs(BaseModel):
+        expression: str
+
+    class _CalcTool(BaseTool):
+        def __init__(self):
+            super().__init__(name="calculator", description="calc", capabilities=["math"])
+
+        @property
+        def args_schema(self):
+            return _CalcArgs
+
+        async def run(self, expression: str) -> str:
+            return "4"
+
+    registry = ToolRegistry()
+    registry.register(_CalcTool())
+    agent = AgentEngine(tool_registry=registry, max_steps=4)
+
+    captured = {}
+
+    class FakeLLM:
+        async def generate(self, **kwargs):
+            captured.update(kwargs)
+            return {
+                "response": "Calling calculator.",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": "calculator",
+                            "arguments": '{"expression": "2+2"}',
+                        }
+                    }
+                ],
+            }
+
+    monkeypatch.setattr(engine_module, "get_llm_service", lambda: FakeLLM())
+    monkeypatch.setattr(
+        "kimiko.config.get_settings",
+        lambda: SimpleNamespace(default_model="test-model", os_vision_model="test-vision"),
+    )
+
+    state = agent._build_initial_state("what is 2+2")
+    update = await agent.reason(state)
+    assert "calculator" in captured["system"]
+    assert update["action"] == "calculator"
+    assert update["action_input"] == {"expression": "2+2"}
+    assert update["next_step"] == "act"
+
+
+@pytest.mark.asyncio()
+async def test_list_dir_tool_sandboxes_and_lists_entries(tmp_path):
+    from kimiko.tools.core import ListDirTool
+
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    (allowed / "sub").mkdir()
+    (allowed / "a.txt").write_text("hi", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    tool = ListDirTool([str(allowed)])
+    out = await tool.run(str(allowed))
+    assert "[DIR] sub" in out
+    assert "[FILE] a.txt" in out
+    assert "Access denied" in await tool.run(str(outside))
+
+
+@pytest.mark.asyncio()
+async def test_serpapi_provider_formats_results_and_handles_missing_key(monkeypatch):
+    from kimiko.tools.search_providers import SerpApiProvider
+
+    assert await SerpApiProvider("").search("kimiko") == []
+
+    class FakeResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "organic_results": [
+                    {"title": "Kimiko", "link": "https://example.com", "snippet": "AI"}
+                ]
+            }
+
+    class FakeClient:
+        def __init__(self, timeout=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, params=None):
+            assert params["q"] == "kimiko"
+            return FakeResp()
+
+    monkeypatch.setattr("httpx.AsyncClient", FakeClient)
+    results = await SerpApiProvider("test-key").search("kimiko", max_results=3)
+    assert results == [
+        {
+            "title": "Kimiko",
+            "link": "https://example.com",
+            "snippet": "AI",
+            "source": "SerpAPI",
+        }
+    ]

@@ -70,21 +70,33 @@ class AgentEngine:
         """Reasoning node: Calls LLM to determine the next step."""
         llm = get_llm_service()
 
-        # Format tool descriptions for the prompt
+        # Format tool descriptions using ToolRegistry.get_llm_schemas() when available
         user_role = state.get("user_role", "user")
-        tools = (
-            self.registry.list_tools()
-            if user_role == "user"
-            else self.registry.list_tools(user_role=user_role)
-        )
-        tools_description = "\n".join([
-            TOOL_TEMPLATE.format(
-                name=t.name,
-                description=t.description,
-                schema=t.args_schema.model_json_schema() if t.args_schema else "{}"
+        schema_getter = getattr(self.registry, "get_llm_schemas", None)
+        if callable(schema_getter):
+            schemas = schema_getter(user_role)
+            tools_description = "\n".join(
+                TOOL_TEMPLATE.format(
+                    name=s.get("function", {}).get("name", s.get("name", "")),
+                    description=s.get("function", {}).get("description", s.get("description", "")),
+                    schema=s.get("function", {}).get("parameters", s.get("parameters", "{}")),
+                )
+                for s in schemas
             )
-            for t in tools
-        ])
+        else:
+            tools = (
+                self.registry.list_tools()
+                if user_role == "user"
+                else self.registry.list_tools(user_role=user_role)
+            )
+            tools_description = "\n".join([
+                TOOL_TEMPLATE.format(
+                    name=t.name,
+                    description=t.description,
+                    schema=t.args_schema.model_json_schema() if t.args_schema else "{}"
+                )
+                for t in tools
+            ])
 
         # Prepare messages for LLM (User and Assistant turns)
         messages = state["messages"]
@@ -143,6 +155,41 @@ class AgentEngine:
 
 
         text = response.get("response", "")
+        native_tool_calls = response.get("tool_calls") or []
+        if native_tool_calls and isinstance(native_tool_calls, list):
+            first_call = native_tool_calls[0]
+            fn = first_call.get("function", first_call) if isinstance(first_call, dict) else {}
+            call_name = fn.get("name")
+            raw_args = fn.get("arguments", {})
+            if call_name:
+                if isinstance(raw_args, str):
+                    try:
+                        parsed_args = json.loads(raw_args)
+                    except (json.JSONDecodeError, ValueError) as exc:
+                        parsed_args = {
+                            "__parse_error__": f"Error: Invalid JSON in tool call arguments ({exc})."
+                        }
+                elif isinstance(raw_args, dict):
+                    parsed_args = raw_args
+                else:
+                    parsed_args = {}
+                thought = text.strip() or f"Calling tool '{call_name}'."
+                logger.info(
+                    "agent_native_tool_call",
+                    step=state["step_count"] + 1,
+                    action=call_name,
+                    action_input=parsed_args,
+                )
+                return {
+                    "thought": thought,
+                    "action": str(call_name),
+                    "action_input": parsed_args,
+                    "next_step": "act",
+                    "messages": [AIMessage(content=f"Thought: {thought}\nAction: {call_name}\nAction Input: {json.dumps(parsed_args)}")],
+                    "step_count": state["step_count"] + 1,
+                    "trace": (state.get("trace") or []) + [f"Thought: {thought}"],
+                }
+
         full_text = "Thought:" + text # Restore prefix deleted for prompt engineering
 
         logger.debug("agent_raw_output", full_text=full_text)
