@@ -57,12 +57,12 @@ def test_audio_endpoints_require_api_key(client):
     headers = {"Authorization": "Bearer test-master-key"}
 
     unauthenticated = test_client.post(
-        "/audio/synthesize", params={"text": "hello"}
+        "/audio/synthesize", json={"text": "hello"}
     )
     assert unauthenticated.status_code == 401
 
     for path, kwargs in (
-        ("/audio/synthesize", {"params": {"text": "hello"}}),
+        ("/audio/synthesize", {"json": {"text": "hello"}}),
         (
             "/audio/transcribe",
             {"files": {"file": ("tone.wav", b"audio", "audio/wav")}},

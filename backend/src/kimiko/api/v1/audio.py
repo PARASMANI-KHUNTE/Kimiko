@@ -67,14 +67,25 @@ async def synthesize_speech(
     _rate: None = Depends(rate_limit_middleware),
 ) -> Response:
     """Synthesize text to speech using Piper (WAV stream)."""
+    audio_iter = voice_engine.synthesize(body.text)
+    try:
+        first_chunk = await audio_iter.__anext__()
+    except StopAsyncIteration as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="TTS produced no audio output.",
+        ) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Synthesis failed: {exc}") from exc
+
     async def _safe_stream() -> AsyncIterator[bytes]:
+        yield first_chunk
         try:
-            async for chunk in voice_engine.synthesize(body.text):
+            async for chunk in audio_iter:
                 yield chunk
         except Exception as exc:
             logger.error("tts_stream_failed", error=str(exc))
 
-    try:
-        return StreamingResponse(_safe_stream(), media_type="audio/wav")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Synthesis failed: {str(e)}")
+    return StreamingResponse(_safe_stream(), media_type="audio/wav")
