@@ -326,6 +326,8 @@ def test_command_executor_blocks_flag_and_subcommand_bypasses():
 
 
 def test_windows_builtin_blocks_path_traversal(tmp_path):
+    import os
+
     from kimiko.os.command_executor import CommandExecutor
 
     cwd = tmp_path / "workspace"
@@ -335,8 +337,8 @@ def test_windows_builtin_blocks_path_traversal(tmp_path):
 
     for cmd, args in (
         ("dir", [".."]),
-        ("type", ["..\\secret.txt"]),
-        ("mkdir", ["..\\escaped_dir"]),
+        ("type", [os.path.join("..", "secret.txt")]),
+        ("mkdir", [os.path.join("..", "escaped_dir")]),
     ):
         res = CommandExecutor._run_windows_builtin(cmd, args, str(cwd))
         assert res["success"] is False
