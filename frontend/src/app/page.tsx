@@ -648,6 +648,7 @@ export default function ChatPage() {
                         onClick={() => imageInputRef.current?.click()}
                         disabled={loading || images.length >= 3}
                         title="Attach image"
+                        aria-label="Attach image"
                         className="btn-secondary min-h-[48px] px-3 self-end"
                     >
                         🖼️
@@ -657,6 +658,7 @@ export default function ChatPage() {
                         onClick={toggleRecording}
                         disabled={loading || transcribing}
                         title={recording ? "Stop recording" : "Voice input"}
+                        aria-label={transcribing ? "Transcribing audio" : recording ? "Stop recording" : "Voice input"}
                         className={`min-h-[48px] px-3 self-end ${
                             recording ? "btn-danger" : "btn-secondary"
                         }`}
