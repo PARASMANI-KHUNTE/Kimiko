@@ -55,6 +55,41 @@ return redis.call('ZCARD', KEYS[1])
 _RECORD_STEP_LUA = _SLIDING_WINDOW_LUA
 
 
+_MODEL_RPM_MULTIPLIERS: tuple[tuple[str, float], ...] = (
+    ("3b", 1.5),
+    ("4b", 1.25),
+    ("7b", 0.9),
+    ("8b", 0.8),
+    ("9b", 0.75),
+    ("vision", 0.5),
+    ("llava", 0.5),
+    ("70b", 0.25),
+)
+
+
+def get_model_rpm_limit(
+    model: str,
+    *,
+    base_rpm: int | None = None,
+    available_vram_gb: float | None = None,
+) -> int:
+    """Compute a per-model RPM limit scaled by model weight and available VRAM."""
+    settings = get_settings()
+    base = base_rpm if base_rpm is not None else settings.rate_limit_rpm
+    lowered = (model or "").lower()
+    multiplier = 1.0
+    for marker, factor in _MODEL_RPM_MULTIPLIERS:
+        if marker in lowered:
+            multiplier = factor
+            break
+    if available_vram_gb is not None:
+        if available_vram_gb < 2.0:
+            multiplier *= 0.5
+        elif available_vram_gb < 4.0:
+            multiplier *= 0.75
+    return max(1, int(round(base * multiplier)))
+
+
 class RateLimitManager:
     """Multi-dimension rate limiter backed by Redis sorted sets."""
 
@@ -68,6 +103,24 @@ class RateLimitManager:
             window=60,
             label="requests per minute",
         )
+
+    @staticmethod
+    async def check_model_request_rate(
+        client_id: str,
+        model: str,
+        *,
+        available_vram_gb: float | None = None,
+    ) -> int:
+        """Enforce per-client, per-model RPM limit scaled by model weight and VRAM."""
+        limit = get_model_rpm_limit(model, available_vram_gb=available_vram_gb)
+        safe_model = (model or "default").replace(":", "_").lower()
+        await RateLimitManager._sliding_window_check(
+            key=f"ratelimit:model_rpm:{client_id}:{safe_model}",
+            limit=limit,
+            window=60,
+            label=f"requests per minute for model '{model}'",
+        )
+        return limit
 
     @staticmethod
     async def check_agent_steps(client_id: str) -> None:

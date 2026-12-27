@@ -14,6 +14,7 @@ from typing import Any
 import structlog
 
 from kimiko.plugins.base import PluginBase
+from kimiko.plugins.perf import PluginPerfTracker
 from kimiko.tools.registry import ToolRegistry
 
 logger = structlog.get_logger(__name__)
@@ -37,25 +38,51 @@ class PluginManager:
 
         self.plugin_dir.mkdir(parents=True, exist_ok=True)
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
-        self._disabled: set[str] = self._load_disabled_state()
+        self._disabled: set[str] = set()
+        self._user_overrides: dict[str, dict[str, bool]] = {}
+        self._load_state()
+        perf_db = self.state_file.parent / "plugin_perf.db" if env_state else None
+        self.perf_tracker = PluginPerfTracker(db_path=perf_db)
 
-    def _load_disabled_state(self) -> set[str]:
+    def _load_state(self) -> None:
         if not self.state_file.exists():
-            return set()
+            self._disabled = set()
+            self._user_overrides = {}
+            return
         try:
             data = json.loads(self.state_file.read_text(encoding="utf-8"))
-            disabled = data.get("disabled", [])
-            return {str(name) for name in disabled}
+            self._disabled = {str(name) for name in data.get("disabled", [])}
+            raw_overrides = data.get("user_overrides", {})
+            self._user_overrides = {
+                str(uid): {str(pname): bool(val) for pname, val in mapping.items()}
+                for uid, mapping in raw_overrides.items()
+                if isinstance(mapping, dict)
+            }
         except Exception as exc:
             logger.warning("plugin_state_load_failed", error=str(exc))
-            return set()
+            self._disabled = set()
+            self._user_overrides = {}
+
+    def _load_disabled_state(self) -> set[str]:
+        self._load_state()
+        return set(self._disabled)
 
     def _save_disabled_state(self) -> None:
         try:
-            payload = {"disabled": sorted(self._disabled)}
+            payload = {
+                "disabled": sorted(self._disabled),
+                "user_overrides": self._user_overrides,
+            }
             self.state_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         except Exception as exc:
             logger.warning("plugin_state_save_failed", error=str(exc))
+
+    def is_plugin_enabled(self, name: str, user_id: str | None = None) -> bool:
+        """Check whether ``name`` is enabled globally or for a specific ``user_id``."""
+        if user_id and user_id in self._user_overrides:
+            if name in self._user_overrides[user_id]:
+                return self._user_overrides[user_id][name]
+        return name not in self._disabled
 
     def _register_plugin_tools(self, plugin: PluginBase) -> list[str]:
         registered_names: list[str] = []
@@ -72,14 +99,14 @@ class PluginManager:
         for tool_name in self._plugin_tools.get(plugin_name, []):
             self.registry.unregister(tool_name)
 
-    def _plugin_metadata(self, plugin: PluginBase) -> dict[str, Any]:
+    def _plugin_metadata(self, plugin: PluginBase, user_id: str | None = None) -> dict[str, Any]:
         return {
             "name": plugin.name,
             "version": plugin.version,
             "author": plugin.author,
             "description": plugin.description,
             "capabilities": plugin.capabilities,
-            "enabled": plugin.name not in self._disabled,
+            "enabled": self.is_plugin_enabled(plugin.name, user_id=user_id),
             "tools": list(self._plugin_tools.get(plugin.name, [])),
         }
 
@@ -151,14 +178,24 @@ class PluginManager:
         except Exception as exc:
             logger.error("plugin_import_error", file=str(file_path), error=str(exc))
 
-    def toggle_plugin(self, name: str, enabled: bool | None = None) -> dict[str, Any] | None:
-        """Enable or disable a loaded plugin at runtime and persist its state."""
+    def toggle_plugin(
+        self,
+        name: str,
+        enabled: bool | None = None,
+        *,
+        user_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Enable or disable a loaded plugin globally or per ``user_id``."""
         plugin = self.plugins.get(name)
         if plugin is None:
             return None
 
-        target_enabled = (name in self._disabled) if enabled is None else enabled
-        if target_enabled:
+        currently_enabled = self.is_plugin_enabled(name, user_id=user_id)
+        target_enabled = (not currently_enabled) if enabled is None else enabled
+        if user_id:
+            self._user_overrides.setdefault(user_id, {})[name] = target_enabled
+            logger.info("plugin_user_toggled", name=name, user_id=user_id, enabled=target_enabled)
+        elif target_enabled:
             self._disabled.discard(name)
             self._register_plugin_tools(plugin)
             logger.info("plugin_enabled", name=name)
@@ -168,7 +205,7 @@ class PluginManager:
             logger.info("plugin_disabled", name=name)
 
         self._save_disabled_state()
-        return self._plugin_metadata(plugin)
+        return self._plugin_metadata(plugin, user_id=user_id)
 
     def shutdown_all(self) -> None:
         """Gracefully invoke shutdown() on every loaded plugin."""
@@ -189,6 +226,14 @@ class PluginManager:
         self.load_plugins()
         return self.list_plugins()
 
-    def list_plugins(self) -> list[dict[str, Any]]:
-        """Return metadata for all loaded plugins."""
-        return [self._plugin_metadata(p) for p in self.plugins.values()]
+    def list_plugins(self, user_id: str | None = None) -> list[dict[str, Any]]:
+        """Return metadata for all loaded plugins (with optional per-user overrides)."""
+        return [self._plugin_metadata(p, user_id=user_id) for p in self.plugins.values()]
+
+    def get_performance_metrics(self) -> dict[str, Any]:
+        """Return aggregated SQLite plugin performance metrics."""
+        return {
+            "profiles": self.perf_tracker.get_profiles(),
+            "slowest": self.perf_tracker.get_slowest(),
+            "highest_memory": self.perf_tracker.get_highest_memory(),
+        }

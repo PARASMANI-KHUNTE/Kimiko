@@ -47,6 +47,7 @@ class ToolExecutor:
         max_output_tokens: int = 4000,
         timeout: float = 30.0,
         audit_recorder: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+        perf_recorder: Callable[..., None] | None = None,
     ) -> None:
         self.allowed_paths = [
             os.path.realpath(path) for path in (allowed_paths or [])
@@ -55,6 +56,7 @@ class ToolExecutor:
         self.max_output_tokens = max_output_tokens
         self.timeout = timeout
         self.audit_recorder = audit_recorder
+        self.perf_recorder = perf_recorder
         self.audit_log: deque[dict[str, Any]] = deque(maxlen=100)
 
     async def _record_audit(
@@ -74,6 +76,15 @@ class ToolExecutor:
             "error_preview": error_preview,
         }
         self.audit_log.append(entry)
+        if self.perf_recorder is not None:
+            try:
+                self.perf_recorder(
+                    tool_name,
+                    duration_ms,
+                    is_error=(status != "success"),
+                )
+            except Exception as exc:
+                logger.warning("tool_perf_record_failed", tool=tool_name, error=str(exc))
         if self.audit_recorder is not None:
             try:
                 await self.audit_recorder(entry)

@@ -24,15 +24,26 @@ class PluginToggleRequest(BaseModel):
     """Optional explicit target state for toggling a plugin."""
 
     enabled: bool | None = None
+    scoped: bool = False  # True stores override for the calling user_id only
 
 
 @router.get("")
 async def list_plugins(
     orchestrator: RequestOrchestrator = Depends(get_orchestrator),
+    auth: dict = Depends(verify_api_key),
+) -> dict[str, Any]:
+    """Return metadata for every loaded plugin (respecting user overrides)."""
+    user_id = auth.get("user_id") if auth.get("role") != "admin" else None
+    return {"plugins": orchestrator.plugin_manager.list_plugins(user_id=user_id)}
+
+
+@router.get("/metrics")
+async def plugin_metrics(
+    orchestrator: RequestOrchestrator = Depends(get_orchestrator),
     _auth: dict = Depends(verify_api_key),
 ) -> dict[str, Any]:
-    """Return metadata for every loaded plugin."""
-    return {"plugins": orchestrator.plugin_manager.list_plugins()}
+    """Return aggregated plugin performance benchmarks."""
+    return orchestrator.plugin_manager.get_performance_metrics()
 
 
 @router.post("/reload")
@@ -50,12 +61,16 @@ async def toggle_plugin(
     name: str,
     body: PluginToggleRequest | None = None,
     orchestrator: RequestOrchestrator = Depends(get_orchestrator),
-    _auth: dict = Depends(require_admin),
+    auth: dict = Depends(require_admin),
 ) -> dict[str, Any]:
-    """Enable or disable a plugin at runtime."""
+    """Enable or disable a plugin globally or scoped to the caller's user_id."""
     enabled = body.enabled if body is not None else None
+    user_id = auth.get("user_id") if (body and body.scoped) else None
     updated = await asyncio.to_thread(
-        orchestrator.plugin_manager.toggle_plugin, name, enabled=enabled
+        orchestrator.plugin_manager.toggle_plugin,
+        name,
+        enabled=enabled,
+        user_id=user_id,
     )
     if updated is None:
         raise HTTPException(
