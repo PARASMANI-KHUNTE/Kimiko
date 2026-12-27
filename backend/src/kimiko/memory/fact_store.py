@@ -77,7 +77,13 @@ class FactStore:
                 stored_count += 1
                 logger.debug("fact_stored", category=fact.category, fact=fact.fact)
 
-        await self.session.flush()
+        from sqlalchemy.exc import IntegrityError
+
+        try:
+            await self.session.flush()
+        except IntegrityError:
+            logger.warning("fact_store_concurrent_conflict", user_id=user_id)
+            return 0
         return stored_count
 
     async def get_facts(

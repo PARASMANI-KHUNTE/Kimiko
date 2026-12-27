@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -19,6 +20,7 @@ logger = structlog.get_logger(__name__)
 
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
+_db_lock = asyncio.Lock()
 
 
 async def init_db() -> AsyncEngine:
@@ -26,28 +28,33 @@ async def init_db() -> AsyncEngine:
     global _engine, _session_factory
     if _engine is not None:
         return _engine
-    settings = get_settings()
 
-    _engine = create_async_engine(
-        settings.database_url,
-        echo=settings.db_echo,
-        pool_size=10,
-        max_overflow=20,
-        pool_pre_ping=True,
-        pool_recycle=1800,
-        pool_timeout=30,
-    )
+    async with _db_lock:
+        if _engine is not None:
+            return _engine
+        settings = get_settings()
 
-    _session_factory = async_sessionmaker(
-        bind=_engine,
-        class_=AsyncSession,
-        expire_on_commit=False,
-    )
+        engine = create_async_engine(
+            settings.database_url,
+            echo=settings.db_echo,
+            pool_size=10,
+            max_overflow=20,
+            pool_pre_ping=True,
+            pool_recycle=1800,
+            pool_timeout=30,
+        )
 
-    if settings.auto_create_schema:
-        await _bootstrap_schema()
+        _session_factory = async_sessionmaker(
+            bind=engine,
+            class_=AsyncSession,
+            expire_on_commit=False,
+        )
+        _engine = engine
 
-    return _engine
+        if settings.auto_create_schema:
+            await _bootstrap_schema()
+
+        return _engine
 
 
 async def _bootstrap_schema() -> None:
