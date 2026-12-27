@@ -15,6 +15,14 @@ class Environment(StrEnum):
     PRODUCTION = "production"
 
 
+class VRAMMode(StrEnum):
+    """VRAM preset modes for GPU memory tuning."""
+
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
 class Settings(BaseSettings):
     """Core settings loaded from environment variables prefixed with KIMIKO_."""
 
@@ -104,6 +112,9 @@ class Settings(BaseSettings):
     os_screenshot_width: int = 1024
     os_enable_powershell: bool = False
     os_powershell_timeout: int = 300
+
+    # ── VRAM Optimization ──
+    vram_mode: VRAMMode = VRAMMode.MEDIUM
 
     @field_validator("auto_create_schema")
     @classmethod

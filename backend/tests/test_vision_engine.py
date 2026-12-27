@@ -46,5 +46,36 @@ class TestVisionEngine(unittest.TestCase):
         self.assertFalse(self.engine.is_vision_payload([]))
         self.assertFalse(self.engine.is_vision_payload(None))
 
+    def test_low_vram_preset_applies_800x800_and_quality_70(self):
+        engine = VisionEngine(vram_mode="low")
+        self.assertEqual(engine.max_image_size, (800, 800))
+        self.assertEqual(engine.jpeg_quality, 70)
+
+        b64_img = self.create_test_image(size=(1600, 1200))
+        processed_b64 = engine.validate_and_preprocess(b64_img)
+        img = Image.open(io.BytesIO(base64.b64decode(processed_b64)))
+        self.assertLessEqual(img.width, 800)
+        self.assertLessEqual(img.height, 800)
+
+    def test_context_builder_caps_history_in_low_vram_mode(self):
+        from kimiko.config import Environment, VRAMMode, get_settings
+        from kimiko.core.context_builder import ContextBuilder
+        from kimiko.models.schemas import Message, Role
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setenv("KIMIKO_ENV", Environment.DEVELOPMENT.value)
+            mp.setenv("KIMIKO_VRAM_MODE", VRAMMode.LOW.value)
+            get_settings.cache_clear()
+            try:
+                builder = ContextBuilder()
+                msgs = [Message(role=Role.USER, content=f"msg-{i}") for i in range(10)]
+                built = builder.build("latest", "qwen3.5:4b", conversation_history=msgs)
+                assert "msg-0" not in built["prompt"]
+                assert "msg-3" not in built["prompt"]
+                assert "msg-4" in built["prompt"]
+                assert "msg-9" in built["prompt"]
+            finally:
+                get_settings.cache_clear()
+
 if __name__ == "__main__":
     unittest.main()
