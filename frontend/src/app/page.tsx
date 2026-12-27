@@ -69,12 +69,19 @@ export default function ChatPage() {
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const imageInputRef = useRef<HTMLInputElement>(null);
     const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+    const mediaStreamRef = useRef<MediaStream | null>(null);
+    const audioRef = useRef<HTMLAudioElement | null>(null);
+    const audioUrlRef = useRef<string | null>(null);
     const audioChunksRef = useRef<Blob[]>([]);
     const abortRef = useRef<AbortController | null>(null);
+    const activeSessionRef = useRef<string>("");
+    const mountedRef = useRef(true);
 
     // Load session, saved model, model catalog, and history on mount.
     useEffect(() => {
+        mountedRef.current = true;
         const sid = getOrCreateSessionId();
+        activeSessionRef.current = sid;
         setSessionId(sid);
 
         const savedModel = localStorage.getItem(MODEL_KEY);
@@ -84,7 +91,7 @@ export default function ChatPage() {
         }
 
         getModels().then((catalog) => {
-            if (catalog.length === 0) return;
+            if (!mountedRef.current || catalog.length === 0) return;
             setModels(catalog);
             // If the saved/default model isn't installed, fall back to one that is.
             setModel((prev) => {
@@ -99,9 +106,14 @@ export default function ChatPage() {
         setHistoryLoading(true);
         getChatHistory(sid)
             .then((history) => {
+                if (!mountedRef.current || activeSessionRef.current !== sid) return;
                 setMessages(history.length > 0 ? history : [WELCOME]);
             })
-            .finally(() => setHistoryLoading(false));
+            .finally(() => {
+                if (mountedRef.current && activeSessionRef.current === sid) {
+                    setHistoryLoading(false);
+                }
+            });
     }, []);
 
     // Persist the selected model.
@@ -109,9 +121,37 @@ export default function ChatPage() {
         if (model) localStorage.setItem(MODEL_KEY, model);
     }, [model]);
 
-    // Abort any in-flight stream when the page unmounts.
+    // Abort streams and release media/audio resources when the page unmounts.
     useEffect(() => {
-        return () => abortRef.current?.abort();
+        return () => {
+            mountedRef.current = false;
+            abortRef.current?.abort();
+            const recorder = mediaRecorderRef.current;
+            if (recorder) {
+                recorder.onstop = null;
+                recorder.ondataavailable = null;
+                if (recorder.state !== "inactive") {
+                    try {
+                        recorder.stop();
+                    } catch {
+                        // Ignore errors while tearing down an already stopped recorder.
+                    }
+                }
+                mediaRecorderRef.current = null;
+            }
+            mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
+            mediaStreamRef.current = null;
+            if (audioRef.current) {
+                audioRef.current.pause();
+                audioRef.current.onended = null;
+                audioRef.current.onerror = null;
+                audioRef.current = null;
+            }
+            if (audioUrlRef.current) {
+                URL.revokeObjectURL(audioUrlRef.current);
+                audioUrlRef.current = null;
+            }
+        };
     }, []);
 
     // Keep the composer sized to its content.
@@ -170,6 +210,11 @@ export default function ChatPage() {
         }
         try {
             const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            if (!mountedRef.current) {
+                stream.getTracks().forEach((t) => t.stop());
+                return;
+            }
+            mediaStreamRef.current = stream;
             const recorder = new MediaRecorder(stream);
             audioChunksRef.current = [];
             recorder.ondataavailable = (ev) => {
@@ -177,25 +222,31 @@ export default function ChatPage() {
             };
             recorder.onstop = async () => {
                 stream.getTracks().forEach((t) => t.stop());
+                if (mediaStreamRef.current === stream) mediaStreamRef.current = null;
+                mediaRecorderRef.current = null;
                 const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
-                if (blob.size === 0) return;
+                if (blob.size === 0 || !mountedRef.current) return;
                 setTranscribing(true);
                 try {
                     const text = await transcribeAudio(blob);
-                    if (text.trim()) {
+                    if (mountedRef.current && text.trim()) {
                         setInput((prev) => (prev ? `${prev} ${text.trim()}` : text.trim()));
                     }
                 } catch (err) {
-                    setError(err instanceof Error ? err.message : "Audio transcription failed.");
+                    if (mountedRef.current) {
+                        setError(err instanceof Error ? err.message : "Audio transcription failed.");
+                    }
                 } finally {
-                    setTranscribing(false);
+                    if (mountedRef.current) setTranscribing(false);
                 }
             };
             mediaRecorderRef.current = recorder;
             recorder.start();
             setRecording(true);
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Microphone access unavailable.");
+            if (mountedRef.current) {
+                setError(err instanceof Error ? err.message : "Microphone access unavailable.");
+            }
         }
     };
 
@@ -204,20 +255,32 @@ export default function ChatPage() {
         setSpeakingIdx(idx);
         try {
             const blob = await synthesizeSpeech(text.slice(0, 2000));
+            if (!mountedRef.current) return;
             const url = URL.createObjectURL(blob);
             const audio = new Audio(url);
-            audio.onended = () => {
-                URL.revokeObjectURL(url);
-                setSpeakingIdx(null);
+            audioRef.current = audio;
+            audioUrlRef.current = url;
+            const cleanup = () => {
+                if (audioUrlRef.current === url) {
+                    URL.revokeObjectURL(url);
+                    audioUrlRef.current = null;
+                }
+                if (audioRef.current === audio) audioRef.current = null;
+                if (mountedRef.current) setSpeakingIdx(null);
             };
-            audio.onerror = () => {
-                URL.revokeObjectURL(url);
-                setSpeakingIdx(null);
-            };
+            audio.onended = cleanup;
+            audio.onerror = cleanup;
             await audio.play();
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Speech synthesis failed.");
-            setSpeakingIdx(null);
+            if (audioUrlRef.current) {
+                URL.revokeObjectURL(audioUrlRef.current);
+                audioUrlRef.current = null;
+            }
+            audioRef.current = null;
+            if (mountedRef.current) {
+                setError(err instanceof Error ? err.message : "Speech synthesis failed.");
+                setSpeakingIdx(null);
+            }
         }
     };
 
@@ -311,8 +374,10 @@ export default function ChatPage() {
     const startNewChat = () => {
         abortRef.current?.abort();
         const newSid = uuidv4();
+        activeSessionRef.current = newSid;
         localStorage.setItem(SESSION_KEY, newSid);
         setSessionId(newSid);
+        setHistoryLoading(false);
         setMessages([
             { role: "assistant", content: "New conversation started! How can I help you?" },
         ]);

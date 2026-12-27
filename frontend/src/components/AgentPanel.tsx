@@ -9,6 +9,7 @@ import {
     getPendingApproval,
     streamAgent,
 } from "@/lib/api";
+import MessageContent from "@/components/MessageContent";
 import PageHeader from "@/components/PageHeader";
 
 const EXAMPLES = [
@@ -49,6 +50,9 @@ export default function AgentPanel() {
     const [agentSessionId, setAgentSessionId] = useState<string>("");
     const imageInputRef = useRef<HTMLInputElement | null>(null);
     const abortRef = useRef<AbortController | null>(null);
+    const approvalVersionRef = useRef(0);
+    const decidedIdsRef = useRef<Set<string>>(new Set());
+    const approvalBusyRef = useRef(false);
 
     useEffect(() => {
         const key = "kimiko_agent_session_id";
@@ -61,7 +65,11 @@ export default function AgentPanel() {
     }, []);
 
     const refreshApproval = useCallback(async () => {
+        if (approvalBusyRef.current) return;
+        const version = approvalVersionRef.current;
         const res = await getPendingApproval();
+        if (version !== approvalVersionRef.current || approvalBusyRef.current) return;
+        if (res.pending && decidedIdsRef.current.has(res.pending.id)) return;
         setPendingApproval(res.pending);
     }, []);
 
@@ -87,17 +95,23 @@ export default function AgentPanel() {
 
     const handleDecision = async (approve: boolean) => {
         if (!pendingApproval || approvalBusy) return;
+        const targetId = pendingApproval.id;
+        approvalVersionRef.current += 1;
+        approvalBusyRef.current = true;
         setApprovalBusy(true);
         try {
             if (approve) {
-                await confirmApproval(pendingApproval.id);
+                await confirmApproval(targetId);
             } else {
-                await denyApproval(pendingApproval.id);
+                await denyApproval(targetId);
             }
+            decidedIdsRef.current.add(targetId);
+            approvalVersionRef.current += 1;
             setPendingApproval(null);
         } catch (e) {
             setError(e instanceof Error ? e.message : "Failed to submit approval decision.");
         } finally {
+            approvalBusyRef.current = false;
             setApprovalBusy(false);
         }
     };
@@ -252,6 +266,31 @@ export default function AgentPanel() {
                         )}
                     </div>
 
+                    {images.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                            {images.map((src, i) => (
+                                <div key={i} className="relative inline-block">
+                                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                                    <img
+                                        src={src}
+                                        alt={`Attachment ${i + 1}`}
+                                        className="w-14 h-14 object-cover rounded-lg border border-[var(--border)]"
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            setImages((prev) => prev.filter((_, idx) => idx !== i))
+                                        }
+                                        aria-label={`Remove attachment ${i + 1}`}
+                                        className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[var(--bg-primary)] border border-[var(--border)] text-[10px] flex items-center justify-center"
+                                    >
+                                        ✕
+                                    </button>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+
                     {!hasOutput && !loading && (
                         <div className="flex flex-wrap gap-2 pt-1">
                             {EXAMPLES.map((ex) => (
@@ -362,9 +401,7 @@ export default function AgentPanel() {
                                 Final Conclusion
                             </h3>
                             <div className="card-elevated p-5 sm:p-6 border-[var(--accent)]">
-                                <p className="text-sm text-[var(--text-primary)] leading-relaxed whitespace-pre-wrap break-words">
-                                    {answer}
-                                </p>
+                                <MessageContent content={answer} />
                             </div>
                         </div>
 
