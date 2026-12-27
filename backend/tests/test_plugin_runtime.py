@@ -161,3 +161,17 @@ async def test_tool_executor_redacts_args_and_records_audit_trail():
     assert executor.audit_log[0]["arguments"]["token"] == "***REDACTED***"
     assert executor.audit_log[1]["status"] == "error"
     assert executor.audit_log[1]["error_preview"] == "boom"
+
+
+def test_plugin_manager_reload_calls_shutdown(tmp_path):
+    _write_sample_plugin(tmp_path)
+    registry = ToolRegistry()
+    manager = PluginManager(registry=registry, plugin_dir=tmp_path)
+    assert manager.load_plugins() == 1
+
+    calls = []
+    plugin = manager.plugins["demo"]
+    plugin.shutdown = lambda: calls.append("shutdown")
+
+    manager.reload_plugins()
+    assert calls == ["shutdown"]

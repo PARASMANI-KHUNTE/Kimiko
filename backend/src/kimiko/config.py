@@ -88,6 +88,13 @@ class Settings(BaseSettings):
     # ── Token Budgets ──
     max_context_tokens: int = 8192
 
+    # ── Voice / Audio ──
+    whisper_model_size: str = "base"
+    whisper_device: str = "cpu"
+    whisper_compute_type: str = "int8"
+    whisper_idle_ttl_seconds: float = 300.0
+    piper_model_path: str | None = None
+
     # ── OS Integration (Phase 7) ──
     os_bridge_url: str = "http://host.docker.internal:8001"
     os_bridge_token: str = ""

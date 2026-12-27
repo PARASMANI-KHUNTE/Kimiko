@@ -86,11 +86,18 @@ async def lifespan(app: FastAPI):
     except asyncio.CancelledError:
         pass
 
+    from kimiko.api.deps import _orchestrator
     from kimiko.db.qdrant import close_qdrant
     from kimiko.db.redis import close_redis
     from kimiko.db.session import close_db
     from kimiko.services.embedding import close_embedding_service
     from kimiko.services.llm import close_llm_service
+
+    if _orchestrator is not None:
+        try:
+            _orchestrator.plugin_manager.shutdown_all()
+        except Exception as exc:
+            logger.warning("shutdown_cleanup_failed", service="plugins", error=str(exc))
 
     for name, closer in (
         ("llm", close_llm_service),

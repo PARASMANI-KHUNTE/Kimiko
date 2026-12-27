@@ -9,7 +9,7 @@ from celery import Celery
 from celery.signals import worker_process_shutdown
 
 from kimiko.config import get_settings
-from kimiko.workers.async_runner import close_loop
+from kimiko.workers.async_runner import close_loop, run_async
 
 settings = get_settings()
 
@@ -37,7 +37,33 @@ import kimiko.workers.fact_worker  # noqa: E402, F401
 import kimiko.workers.memory_worker  # noqa: E402, F401
 
 
+async def _close_worker_singletons() -> None:
+    """Close loop-bound async clients before shutting down the worker loop."""
+    from kimiko.db.qdrant import close_qdrant
+    from kimiko.db.redis import close_redis
+    from kimiko.db.session import close_db
+    from kimiko.services.embedding import close_embedding_service
+    from kimiko.services.llm import close_llm_service
+
+    for closer in (
+        close_llm_service,
+        close_embedding_service,
+        close_qdrant,
+        close_redis,
+        close_db,
+    ):
+        try:
+            await closer()
+        except Exception:
+            pass
+
+
 @worker_process_shutdown.connect
 def _on_worker_process_shutdown(**_kwargs) -> None:
-    """Close the worker thread's persistent event loop on process shutdown."""
-    close_loop()
+    """Close async singletons and the worker thread's persistent event loop."""
+    try:
+        run_async(_close_worker_singletons())
+    except Exception:
+        pass
+    finally:
+        close_loop()

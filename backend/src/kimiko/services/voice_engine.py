@@ -8,6 +8,7 @@ import io
 import math
 import os
 import struct
+import threading
 import wave
 from collections.abc import AsyncIterator
 from typing import Any, BinaryIO
@@ -46,33 +47,71 @@ class VoiceEngine:
 
     def __init__(
         self,
-        stt_model_size: str = "base",
-        device: str = "cpu",  # or "cuda"
-        compute_type: str = "int8",
+        stt_model_size: str | None = None,
+        device: str | None = None,
+        compute_type: str | None = None,
         tts_model_path: str | None = None,
+        idle_ttl_seconds: float | None = None,
     ) -> None:
-        self.stt_model_size = stt_model_size
-        self.device = device
-        self.compute_type = compute_type
-        self.tts_model_path = tts_model_path or os.environ.get("KIMIKO_PIPER_MODEL_PATH")
+        settings = get_settings()
+        self.stt_model_size = stt_model_size or settings.whisper_model_size
+        self.device = device or settings.whisper_device
+        self.compute_type = compute_type or settings.whisper_compute_type
+        self.tts_model_path = (
+            tts_model_path
+            or settings.piper_model_path
+            or os.environ.get("KIMIKO_PIPER_MODEL_PATH")
+        )
+        self.idle_ttl_seconds = (
+            settings.whisper_idle_ttl_seconds
+            if idle_ttl_seconds is None
+            else idle_ttl_seconds
+        )
         self._stt_model: WhisperModel | None = None
         self._stt_lock = asyncio.Lock()
+        self._stt_model_lock = threading.Lock()
+        self._idle_timer: threading.Timer | None = None
         self._tts_voice: Any = None
         self._tts_lock = asyncio.Lock()
 
+    def _cancel_idle_timer(self) -> None:
+        if self._idle_timer is not None:
+            self._idle_timer.cancel()
+            self._idle_timer = None
+
+    def _schedule_idle_unload(self) -> None:
+        self._cancel_idle_timer()
+        if self.idle_ttl_seconds <= 0:
+            return
+        timer = threading.Timer(self.idle_ttl_seconds, self.unload_stt)
+        timer.daemon = True
+        self._idle_timer = timer
+        timer.start()
+
+    def unload_stt(self) -> None:
+        """Unload the cached Whisper model and free associated memory."""
+        with self._stt_model_lock:
+            self._cancel_idle_timer()
+            if self._stt_model is not None:
+                self._stt_model = None
+                gc.collect()
+                logger.info("whisper_model_unloaded")
+
     def _get_stt_model(self) -> WhisperModel:
-        if self._stt_model is None:
-            if WhisperModel is None:
-                raise RuntimeError(
-                    "faster-whisper is required for speech-to-text; install with `pip install faster-whisper`."
+        with self._stt_model_lock:
+            self._cancel_idle_timer()
+            if self._stt_model is None:
+                if WhisperModel is None:
+                    raise RuntimeError(
+                        "faster-whisper is required for speech-to-text; install with `pip install faster-whisper`."
+                    )
+                logger.info("loading_whisper_model", size=self.stt_model_size)
+                self._stt_model = WhisperModel(
+                    self.stt_model_size,
+                    device=self.device,
+                    compute_type=self.compute_type,
                 )
-            logger.info("loading_whisper_model", size=self.stt_model_size)
-            self._stt_model = WhisperModel(
-                self.stt_model_size,
-                device=self.device,
-                compute_type=self.compute_type,
-            )
-        return self._stt_model
+            return self._stt_model
 
     def _get_tts_voice(self) -> Any:
         if self._tts_voice is None:
@@ -89,19 +128,20 @@ class VoiceEngine:
         return self._tts_voice
 
     def _transcribe_sync(self, audio_data: BinaryIO) -> str:
-        """Run synchronous Whisper transcription and release VRAM."""
+        """Run synchronous Whisper transcription and schedule idle-TTL unload."""
         model = self._get_stt_model()
-        segments, info = model.transcribe(audio_data, beam_size=5)
-        text = " ".join(segment.text for segment in segments)
-        logger.info(
-            "transcription_complete",
-            language=info.language,
-            probability=info.language_probability,
-        )
-        # Release VRAM
-        self._stt_model = None
-        gc.collect()
-        return text.strip()
+        try:
+            segments, info = model.transcribe(audio_data, beam_size=5)
+            text = " ".join(segment.text for segment in segments)
+            logger.info(
+                "transcription_complete",
+                language=info.language,
+                probability=info.language_probability,
+            )
+            return text.strip()
+        finally:
+            with self._stt_model_lock:
+                self._schedule_idle_unload()
 
     async def transcribe(self, audio_data: BinaryIO) -> str:
         """Transcribe audio data to text off the event loop."""
