@@ -11,6 +11,7 @@ import structlog
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.graph import END, StateGraph
 
+from kimiko.agents.context import AgentContextManager
 from kimiko.agents.prompts import REACT_SYSTEM_PROMPT, TOOL_TEMPLATE
 from kimiko.agents.state import AgentState
 from kimiko.services.llm import get_llm_service
@@ -27,11 +28,13 @@ class AgentEngine:
         self,
         tool_registry: ToolRegistry,
         executor: ToolExecutor | None = None,
-        max_steps: int = 5
+        max_steps: int = 5,
+        context_manager: AgentContextManager | None = None,
     ) -> None:
         self.registry = tool_registry
         self.executor = executor or ToolExecutor()
         self.max_steps = max_steps
+        self.context_manager = context_manager or AgentContextManager()
         self._graph = self._build_graph()
 
     def _build_graph(self) -> StateGraph:
@@ -98,14 +101,16 @@ class AgentEngine:
                 for t in tools
             ])
 
-        # Prepare messages for LLM (User and Assistant turns)
+        # Prepare compact, token-budgeted messages for LLM
         messages = state["messages"]
-
-        # Convert to string prompt
-        prompt = ""
-        for m in messages:
-            role = "Assistant" if isinstance(m, AIMessage) else "User"
-            prompt += f"{role}: {m.content}\n"
+        cm = getattr(self, "context_manager", None)
+        if cm is not None:
+            prompt = cm.format_prompt_history(messages)
+        else:
+            prompt = ""
+            for m in messages:
+                role = "Assistant" if isinstance(m, AIMessage) else "User"
+                prompt += f"{role}: {m.content}\n"
 
         prompt += "Assistant: Thought:"
 
@@ -299,6 +304,9 @@ class AgentEngine:
             }
 
         observation = await self.executor.execute(tool, **tool_input)
+        cm = getattr(self, "context_manager", None)
+        if cm is not None and isinstance(observation, str):
+            observation = cm.truncate_observation(observation)
 
         # Add observation back to history
         obs_msg = HumanMessage(content=f"Observation: {observation}")
@@ -316,6 +324,7 @@ class AgentEngine:
         images: list[str] | None = None,
         max_steps: int | None = None,
         user_role: str = "user",
+        model: str | None = None,
     ) -> AgentState:
         return {
             "messages": (history or []) + [HumanMessage(content=goal)],
@@ -326,7 +335,7 @@ class AgentEngine:
             "observation": None,
             "step_count": 0,
             "max_steps": max_steps if max_steps is not None else self.max_steps,
-            "model": None,
+            "model": model,
             "user_role": user_role,
             "images": images or [],
             "trace": [],
@@ -345,10 +354,17 @@ class AgentEngine:
         history: list[BaseMessage] | None = None,
         images: list[str] | None = None,
         max_steps: int | None = None,
+        user_role: str = "user",
+        model: str | None = None,
     ) -> tuple[str, list[str]]:
         """Run the agent until it reaches a conclusion or max steps."""
         initial_state = self._build_initial_state(
-            goal=goal, history=history, images=images, max_steps=max_steps
+            goal=goal,
+            history=history,
+            images=images,
+            max_steps=max_steps,
+            user_role=user_role,
+            model=model,
         )
         final_state = await self._graph.ainvoke(initial_state)
         trace = final_state.get("trace", [])
@@ -361,10 +377,17 @@ class AgentEngine:
         history: list[BaseMessage] | None = None,
         images: list[str] | None = None,
         max_steps: int | None = None,
+        user_role: str = "user",
+        model: str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Run the agent and yield structured events as each LangGraph node completes."""
         initial_state = self._build_initial_state(
-            goal=goal, history=history, images=images, max_steps=max_steps
+            goal=goal,
+            history=history,
+            images=images,
+            max_steps=max_steps,
+            user_role=user_role,
+            model=model,
         )
 
         if not hasattr(self._graph, "astream"):

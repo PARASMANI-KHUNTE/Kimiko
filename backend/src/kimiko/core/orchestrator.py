@@ -92,6 +92,8 @@ class RequestOrchestrator:
         loaded_plugins = self.plugin_manager.load_plugins()
         logger.info("plugins_loaded", count=loaded_plugins)
 
+        from kimiko.agents.context import AgentContextManager
+        from kimiko.agents.swarm import SwarmOrchestrator
         from kimiko.tools.executor import ToolExecutor
 
         self.tool_executor = ToolExecutor(
@@ -99,7 +101,17 @@ class RequestOrchestrator:
             audit_recorder=self._record_tool_audit,
             perf_recorder=self.plugin_manager.perf_tracker.record,
         )
-        self.agent_engine = AgentEngine(self.tool_registry, executor=self.tool_executor)
+        self.agent_context_manager = AgentContextManager(token_manager=self.token_manager)
+        self.agent_engine = AgentEngine(
+            self.tool_registry,
+            executor=self.tool_executor,
+            context_manager=self.agent_context_manager,
+        )
+        self.swarm_orchestrator = SwarmOrchestrator(
+            self.tool_registry,
+            executor=self.tool_executor,
+            context_manager=self.agent_context_manager,
+        )
         self.vision_engine = VisionEngine()
 
         self.scheduler = ModelScheduler()
