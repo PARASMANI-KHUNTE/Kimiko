@@ -83,3 +83,23 @@ class TestVoiceEngine:
             )
         ]
         assert results == ["first segment", "second segment"]
+
+    async def test_transcribe_keeps_model_warm_and_unloads_after_idle_ttl(self):
+        import time
+
+        fake_model = MagicMock()
+        fake_model.transcribe.return_value = (
+            [MagicMock(text="hello")],
+            MagicMock(language="en", language_probability=0.99),
+        )
+        fake_cls = MagicMock(return_value=fake_model)
+
+        with patch("kimiko.services.voice_engine.WhisperModel", fake_cls):
+            engine = VoiceEngine(idle_ttl_seconds=0.15)
+            out1 = await engine.transcribe(io.BytesIO(b"wav1"))
+            assert engine._stt_model is fake_model
+            out2 = await engine.transcribe(io.BytesIO(b"wav2"))
+            assert out1 == "hello" and out2 == "hello"
+            assert fake_cls.call_count == 1
+            time.sleep(0.3)
+            assert engine._stt_model is None

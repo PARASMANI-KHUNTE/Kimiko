@@ -170,10 +170,19 @@ class PluginManager:
         self._save_disabled_state()
         return self._plugin_metadata(plugin)
 
+    def shutdown_all(self) -> None:
+        """Gracefully invoke shutdown() on every loaded plugin."""
+        for plugin_name, plugin in list(self.plugins.items()):
+            try:
+                plugin.shutdown()
+            except Exception as exc:
+                logger.warning("plugin_shutdown_failed", plugin=plugin_name, error=str(exc))
+
     def reload_plugins(self) -> list[dict[str, Any]]:
-        """Unload plugin tools, re-scan plugin directory, and re-register active plugins."""
+        """Unload plugin tools, shut down plugins, re-scan, and re-register active plugins."""
         for plugin_name in list(self.plugins.keys()):
             self._unregister_plugin_tools(plugin_name)
+        self.shutdown_all()
         self.plugins.clear()
         self._plugin_tools.clear()
         self._disabled = self._load_disabled_state()
