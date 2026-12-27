@@ -37,9 +37,12 @@ class ModelScheduler:
         self.api_url = f"{self.base_url}/api/generate"
         self._ollama_service = ollama_service
 
-        # Configured lifecycles. Perception models unload quickly to free VRAM.
+        # Configured lifecycles. Chat follows KIMIKO_MODEL_IDLE_TIMEOUT (default 10m);
+        # perception models unload quickly to free VRAM.
+        idle_seconds = max(0, int(getattr(self.settings, "model_idle_timeout", 600)))
+        chat_keep_alive = f"{idle_seconds}s" if idle_seconds > 0 else "0s"
         self.schedules = {
-            "chat": "5m",       # Chat stays hot for fluid conversation.
+            "chat": chat_keep_alive,
             "vision": "30s",    # Unload immediately after processing image.
             "whisper": "30s",   # Unload immediately after transcribing audio.
         }
