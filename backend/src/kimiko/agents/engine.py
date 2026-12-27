@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import re
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -12,6 +10,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.graph import END, StateGraph
 
 from kimiko.agents.context import AgentContextManager
+from kimiko.agents.parser import parse_agent_response
 from kimiko.agents.prompts import REACT_SYSTEM_PROMPT, TOOL_TEMPLATE
 from kimiko.agents.state import AgentState
 from kimiko.contracts import ToolRegistryProtocol
@@ -159,112 +158,34 @@ class AgentEngine:
                 raise
 
 
-        text = response.get("response", "")
-        native_tool_calls = response.get("tool_calls") or []
-        if native_tool_calls and isinstance(native_tool_calls, list):
-            first_call = native_tool_calls[0]
-            fn = first_call.get("function", first_call) if isinstance(first_call, dict) else {}
-            call_name = fn.get("name")
-            raw_args = fn.get("arguments", {})
-            if call_name:
-                if isinstance(raw_args, str):
-                    try:
-                        parsed_args = json.loads(raw_args)
-                    except (json.JSONDecodeError, ValueError) as exc:
-                        parsed_args = {
-                            "__parse_error__": f"Error: Invalid JSON in tool call arguments ({exc})."
-                        }
-                elif isinstance(raw_args, dict):
-                    parsed_args = raw_args
-                else:
-                    parsed_args = {}
-                thought = text.strip() or f"Calling tool '{call_name}'."
-                logger.info(
-                    "agent_native_tool_call",
-                    step=state["step_count"] + 1,
-                    action=call_name,
-                    action_input=parsed_args,
-                )
-                return {
-                    "thought": thought,
-                    "action": str(call_name),
-                    "action_input": parsed_args,
-                    "next_step": "act",
-                    "messages": [AIMessage(content=f"Thought: {thought}\nAction: {call_name}\nAction Input: {json.dumps(parsed_args)}")],
-                    "step_count": state["step_count"] + 1,
-                    "trace": (state.get("trace") or []) + [f"Thought: {thought}"],
-                }
+        parsed = parse_agent_response(response)
+        logger.debug("agent_raw_output", full_text=parsed.message_text)
 
-        full_text = "Thought:" + text # Restore prefix deleted for prompt engineering
-
-        logger.debug("agent_raw_output", full_text=full_text)
-
-        # Parse Thought / Action / Final Answer
-        thought_match = re.search(r"Thought:(.*?)(?=Action:|Final Answer:|$)", full_text, re.S)
-        action_match = re.search(r"Action:\s*(.*)", full_text)
-        action_input_raw = re.search(r"Action Input:\s*(.*)", full_text, re.S)
-        final_answer_match = re.search(r"Final Answer:\s*(.*)", full_text, re.S)
-
-        thought = thought_match.group(1).strip() if thought_match else ""
-
-        updates = {
-            "thought": thought,
-            "messages": [AIMessage(content=full_text)],
+        updates: dict[str, Any] = {
+            "thought": parsed.thought,
+            "messages": [AIMessage(content=parsed.message_text)],
             "step_count": state["step_count"] + 1,
-            "trace": (state.get("trace") or []) + [f"Thought: {thought}"]
+            "trace": (state.get("trace") or []) + [f"Thought: {parsed.thought}"],
+            "next_step": parsed.next_step,
         }
 
-        # PRIORITIZE ACTION OVER FINAL ANSWER
-        # This prevents hallucinated "Observation: ... Final Answer: ..." blocks
-        # from bypassing the actual tool call.
-        if action_match:
-            updates["action"] = action_match.group(1).strip()
-            # Parse input as JSON
-            try:
-                input_str = action_input_raw.group(1).strip() if action_input_raw else ""
-                # Strip markdown blocks if the LLM wrapped the JSON
-                if input_str.startswith("```json"):
-                    input_str = input_str[7:]
-                elif input_str.startswith("```"):
-                    input_str = input_str[3:]
-                if input_str.endswith("```"):
-                    input_str = input_str[:-3]
-                input_str = input_str.strip()
-
-                # Parse only the first JSON object after "Action Input:". A
-                # greedy ``{.*}`` spans later braces in explanations or the
-                # Final Answer fallback and silently drops the real input.
-                start = input_str.find("{")
-                if start == -1:
-                    updates["action_input"] = {}
-                else:
-                    updates["action_input"], _ = json.JSONDecoder().raw_decode(
-                        input_str[start:]
-                    )
-            except (json.JSONDecodeError, ValueError) as exc:
-                updates["action_input"] = {
-                    "__parse_error__": f"Error: Invalid JSON in Action Input ({exc}). Provide a valid JSON object."
-                }
-            updates["next_step"] = "act"
-
+        if parsed.next_step == "act" and parsed.action:
+            updates["action"] = parsed.action
+            updates["action_input"] = parsed.action_input
             logger.info(
                 "agent_step_trace",
                 step=state["step_count"] + 1,
-                thought=thought,
-                action=updates["action"],
-                action_input=updates["action_input"]
+                thought=parsed.thought,
+                action=parsed.action,
+                action_input=parsed.action_input,
             )
-        elif final_answer_match:
-            updates["next_step"] = "end"
+        elif parsed.conclusion is not None:
             logger.info(
                 "agent_step_trace",
                 step=state["step_count"] + 1,
-                thought=thought,
-                conclusion=final_answer_match.group(1).strip()
+                thought=parsed.thought,
+                conclusion=parsed.conclusion,
             )
-        else:
-            # Fallback — maybe it just stopped without Final Answer
-            updates["next_step"] = "end"
 
         return updates
 

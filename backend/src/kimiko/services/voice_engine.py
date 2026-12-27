@@ -73,6 +73,7 @@ class VoiceEngine:
         self._idle_timer: threading.Timer | None = None
         self._tts_voice: Any = None
         self._tts_lock = asyncio.Lock()
+        self._tts_model_lock = threading.Lock()
 
     def _cancel_idle_timer(self) -> None:
         if self._idle_timer is not None:
@@ -114,18 +115,32 @@ class VoiceEngine:
             return self._stt_model
 
     def _get_tts_voice(self) -> Any:
-        if self._tts_voice is None:
-            if PiperVoice is None:
-                raise RuntimeError(
-                    "piper-tts is required for text-to-speech; install with `pip install piper-tts`."
-                )
-            if not self.tts_model_path:
-                raise RuntimeError(
-                    "KIMIKO_PIPER_MODEL_PATH must point to a Piper .onnx voice model."
-                )
-            logger.info("loading_piper_voice", model_path=self.tts_model_path)
-            self._tts_voice = PiperVoice.load(self.tts_model_path)
-        return self._tts_voice
+        with self._tts_model_lock:
+            if self._tts_voice is None:
+                if PiperVoice is None:
+                    raise RuntimeError(
+                        "piper-tts is required for text-to-speech; install with `pip install piper-tts`."
+                    )
+                if not self.tts_model_path:
+                    raise RuntimeError(
+                        "KIMIKO_PIPER_MODEL_PATH must point to a Piper .onnx voice model."
+                    )
+                logger.info("loading_piper_voice", model_path=self.tts_model_path)
+                self._tts_voice = PiperVoice.load(self.tts_model_path)
+            return self._tts_voice
+
+    def unload_tts(self) -> None:
+        """Unload the cached Piper TTS voice."""
+        with self._tts_model_lock:
+            if self._tts_voice is not None:
+                self._tts_voice = None
+                gc.collect()
+                logger.info("piper_voice_unloaded")
+
+    def close(self) -> None:
+        """Release cached STT/TTS models and cancel pending idle timers."""
+        self.unload_stt()
+        self.unload_tts()
 
     def _transcribe_sync(self, audio_data: BinaryIO) -> str:
         """Run synchronous Whisper transcription and schedule idle-TTL unload."""

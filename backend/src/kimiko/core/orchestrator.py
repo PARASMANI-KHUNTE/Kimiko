@@ -76,16 +76,20 @@ class RequestOrchestrator:
         # New Phase 2 Engines (Fix #1 review round 3)
         self.document_engine = DocumentEngine(self.memory.semantic)
 
+        from kimiko.config import get_settings
+
+        cfg = get_settings()
         self.tool_registry = ToolRegistry()
         self.tool_registry.register(CalculatorTool())
         self.tool_registry.register(FileSystemTool(allowed_paths=["./"]))
         self.tool_registry.register(WebSearchTool())
         self.tool_registry.register(DateTimeTool())
-        self.tool_registry.register(TerminalTool())
-        self.tool_registry.register(OSFileSystemTool())
-        self.tool_registry.register(SystemContextTool())
-        self.tool_registry.register(AppAutomationTool())
-        self.tool_registry.register(PowerShellTool())
+        if cfg.enable_os_tools:
+            self.tool_registry.register(TerminalTool())
+            self.tool_registry.register(OSFileSystemTool())
+            self.tool_registry.register(SystemContextTool())
+            self.tool_registry.register(AppAutomationTool())
+            self.tool_registry.register(PowerShellTool())
 
         # Load external plugins dynamically from backend/src/kimiko/plugins/installed/
         self.plugin_manager = PluginManager(self.tool_registry)
@@ -131,47 +135,16 @@ class RequestOrchestrator:
 
     async def _validate_citations(self, response: str, results: list[Any]) -> str:
         """Heuristic to ensure citations match retrieved sources."""
-        valid_sources = {r.source.lower() for r in results}
-        for r in results:
-            meta_source = (getattr(r, "metadata", None) or {}).get("source")
-            if isinstance(meta_source, str) and meta_source.strip():
-                valid_sources.add(meta_source.lower().strip())
-        # Add common aliases
-        if "fact_store" in valid_sources or "user_facts" in valid_sources:
-            valid_sources.add("user facts")
-        if "short_term" in valid_sources:
-            valid_sources.add("memory")
-        if "long_term" in valid_sources:
-            valid_sources.add("long-term memory")
+        from kimiko.core.grounding import validate_citations
 
-        def _replace(match: re.Match[str]) -> str:
-            citation = match.group(1)
-            if citation.lower().strip() in valid_sources:
-                return match.group(0)
-            # Meta-hallucination detected: model cited something not in context
-            logger.warning("fabricated_citation_detected", source=citation)
-            return ""
-
-        # Single regex pass instead of ``findall`` + repeated ``str.replace``.
-        return _CITATION_RE.sub(_replace, response)
+        return validate_citations(response, results)
 
     @staticmethod
     def _lexical_grounding_score(response: str, results: list[Any]) -> float:
-        """Cheap lexical overlap proxy for grounding (no LLM call).
+        """Cheap lexical overlap proxy for grounding (no LLM call)."""
+        from kimiko.core.grounding import lexical_grounding_score
 
-        Returns the fraction of distinctive answer tokens that also appear in
-        the retrieved context. Used for observability; not a hard gate.
-        """
-        if not response or not results:
-            return 0.0
-        context = " ".join(str(r.text) for r in results).lower()
-        context_tokens = {t for t in _INVALID_CITATION_RE.split(context) if len(t) > 3}
-        answer_tokens = {
-            t for t in _INVALID_CITATION_RE.split(response.lower()) if len(t) > 3
-        }
-        if not answer_tokens or not context_tokens:
-            return 0.0
-        return len(answer_tokens & context_tokens) / len(answer_tokens)
+        return lexical_grounding_score(response, results)
 
     async def _verify_grounding(self, response: str, results: list[Any], model: str) -> bool:
         """Second-pass verification: Does the context support the answer?
@@ -341,13 +314,11 @@ class RequestOrchestrator:
             from kimiko.services.llm import ModelNotAvailableError
             if isinstance(e, ModelNotAvailableError):
                 logger.error("model_not_found", model=model, error=str(e))
-                # Check if it's a cold start vs. needing pull - check model existence first
+                # Check if it's a cold start vs. needing pull - reuse self.scheduler
                 llm = get_llm_service()
                 try:
-                    from kimiko.services.model_scheduler import ModelScheduler
-                    scheduler = ModelScheduler()
                     exists_resp = await llm._client.post(
-                        f"{scheduler.base_url}/api/show", json={"name": model}
+                        f"{self.scheduler.base_url}/api/show", json={"name": model}
                     )
                     if exists_resp.status_code == 200:
                         # Model exists but not loaded - cold start, auto-loading in progress
@@ -658,13 +629,11 @@ class RequestOrchestrator:
                 LLM_ERRORS.labels(model=model, error_type=type(e).__name__).inc()
             from kimiko.services.llm import ModelNotAvailableError
             if isinstance(e, ModelNotAvailableError):
-                # Distinguish between cold start vs. model not found
+                # Distinguish between cold start vs. model not found - reuse self.scheduler
                 llm = get_llm_service()
                 try:
-                    from kimiko.services.model_scheduler import ModelScheduler
-                    scheduler = ModelScheduler()
                     exists_resp = await llm._client.post(
-                        f"{scheduler.base_url}/api/show", json={"name": model}
+                        f"{self.scheduler.base_url}/api/show", json={"name": model}
                     )
                     if exists_resp.status_code == 200:
                         # Model exists but not loaded - cold start, auto-loading in progress
