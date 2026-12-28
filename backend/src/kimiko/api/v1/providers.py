@@ -14,6 +14,11 @@ from kimiko.services.provider_registry import (
     ProviderType,
     get_provider_registry,
 )
+from kimiko.services.task_router import (
+    TaskRouteRule,
+    TaskType,
+    get_task_routing_registry,
+)
 
 router = APIRouter(
     prefix="/providers",
@@ -42,6 +47,18 @@ class ActiveProviderRequest(BaseModel):
     model: str | None = None
 
 
+class TaskRouteRequest(BaseModel):
+    provider_id: str = Field(..., min_length=1, max_length=64)
+    model: str = Field(..., min_length=1, max_length=120)
+    fallback_provider_id: str | None = None
+    fallback_model: str | None = None
+
+
+class TaskResolveRequest(BaseModel):
+    task_type: TaskType
+    record: bool = False
+
+
 @router.get("")
 async def list_providers(
     _auth: dict = Depends(verify_api_key),
@@ -52,6 +69,49 @@ async def list_providers(
         "active": registry.get_active(),
         "providers": registry.list_providers(),
     }
+
+
+@router.get("/routing")
+async def get_task_routing(
+    _auth: dict = Depends(verify_api_key),
+) -> dict[str, Any]:
+    """Return task-based provider/model routing rules and call counters."""
+    return get_task_routing_registry().list_routing()
+
+
+@router.put("/routing/{task_type}")
+async def upsert_task_route(
+    task_type: TaskType,
+    body: TaskRouteRequest,
+    _auth: dict = Depends(require_admin),
+) -> dict[str, Any]:
+    """Assign a provider/model pair to a specific task type (admin only)."""
+    try:
+        rule = TaskRouteRule(task_type=task_type, **body.model_dump())
+        return get_task_routing_registry().set_rule(rule)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.delete("/routing/{task_type}")
+async def delete_task_route(
+    task_type: TaskType,
+    _auth: dict = Depends(require_admin),
+) -> dict[str, Any]:
+    """Reset a task route back to the active default provider/model (admin only)."""
+    existed = get_task_routing_registry().delete_rule(task_type)
+    return {"task_type": task_type, "reset": existed}
+
+
+@router.post("/routing/resolve")
+async def resolve_task_route(
+    body: TaskResolveRequest,
+    _auth: dict = Depends(verify_api_key),
+) -> dict[str, Any]:
+    """Resolve which provider/model serves ``task_type``."""
+    return get_task_routing_registry().resolve(body.task_type, record=body.record)
 
 
 @router.put("/{provider_id}")

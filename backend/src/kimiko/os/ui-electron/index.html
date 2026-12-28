@@ -632,8 +632,17 @@
                 <div class="quick-btn" data-q="What apps are using the most resources?">📊 Top processes</div>
             </div>
             <div class="chat-messages" id="chat-messages"></div>
+            <div id="thinking-bar" style="display:none; font-size:0.75rem; color:var(--accent); padding:4px 10px; margin-bottom:6px; background:var(--accent-dim); border:1px solid rgba(0,229,255,0.25); border-radius:8px;">
+                🧠 <span id="thinking-text">Thinking…</span>
+            </div>
             <div class="chat-input-row">
-                <input type="text" class="chat-input" id="query-input" placeholder="Ask Kimiko anything..." autofocus>
+                <select id="mode-select" title="Execution mode" style="background:var(--bg-card); color:var(--text-primary); border:1px solid var(--border); border-radius:10px; padding:0 8px; font-size:0.78rem;">
+                    <option value="chat">Chat</option>
+                    <option value="agent">Agent</option>
+                    <option value="swarm">Swarm</option>
+                </select>
+                <button class="send-btn" id="mic-btn" title="Voice input (Whisper)" style="padding:10px 12px; background:var(--bg-card); color:var(--text-primary); border:1px solid var(--border); box-shadow:none;">🎤</button>
+                <input type="text" class="chat-input" id="query-input" placeholder="Ask Kimiko anything or click 🎤 to talk..." autofocus>
                 <button class="send-btn" id="send-btn">Send</button>
             </div>
         </div>
@@ -1094,17 +1103,32 @@
             input.value = '';
 
             addMessage(query, 'user');
-            const thinkingMsg = addMessage('Thinking...', 'assistant thinking');
+            const selectedMode = document.getElementById('mode-select')?.value || 'chat';
+            const thinkingBar = document.getElementById('thinking-bar');
+            const thinkingText = document.getElementById('thinking-text');
+            if (thinkingBar && thinkingText) {
+                thinkingText.textContent = `Starting (${selectedMode})…`;
+                thinkingBar.style.display = 'block';
+            }
+            const thinkingMsg = addMessage(`Thinking (${selectedMode})…`, 'assistant thinking');
             input.disabled = true;
             sendBtn.disabled = true;
 
-            // For Phase 9, we transition to SSE if the goal involves OS tasks.
-            // The /query endpoint will now return a stream if requested.
-            // Simplified implementation for current bridge:
+            const thinkingPoll = setInterval(() => {
+                bridgeFetch('/thinking')
+                    .then(r => r.json())
+                    .then(d => {
+                        if (d.thinking && thinkingText) {
+                            thinkingText.textContent = d.thinking;
+                        }
+                    })
+                    .catch(() => { });
+            }, 900);
+
             bridgeFetch(`/query`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ query })
+                body: JSON.stringify({ query, mode: selectedMode })
             })
                 .then(async response => {
                     const data = await response.json();
@@ -1119,7 +1143,62 @@
                     thinkingMsg.classList.remove('thinking');
                     input.disabled = false;
                     sendBtn.disabled = false;
+                })
+                .finally(() => {
+                    clearInterval(thinkingPoll);
+                    if (thinkingBar) thinkingBar.style.display = 'none';
                 });
+        }
+
+        // ── Whisper Voice Input ──
+        let voiceRecorder = null;
+        let voiceChunks = [];
+        const micBtn = document.getElementById('mic-btn');
+        if (micBtn) {
+            micBtn.onclick = async () => {
+                if (voiceRecorder && voiceRecorder.state === 'recording') {
+                    voiceRecorder.stop();
+                    micBtn.textContent = '…';
+                    return;
+                }
+                try {
+                    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                    voiceRecorder = new MediaRecorder(stream);
+                    voiceChunks = [];
+                    voiceRecorder.ondataavailable = (ev) => {
+                        if (ev.data.size > 0) voiceChunks.push(ev.data);
+                    };
+                    voiceRecorder.onstop = () => {
+                        stream.getTracks().forEach(t => t.stop());
+                        const blob = new Blob(voiceChunks, { type: 'audio/webm' });
+                        const reader = new FileReader();
+                        reader.onload = async () => {
+                            try {
+                                const res = await bridgeFetch('/voice/transcribe', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ audio_base64: reader.result, mime_type: 'audio/webm' })
+                                });
+                                const data = await res.json();
+                                if (data.text) {
+                                    input.value = data.text.trim();
+                                    submitQuery(input.value);
+                                }
+                            } catch (err) {
+                                addMessage(`Voice error: ${err}`, 'assistant');
+                            } finally {
+                                micBtn.textContent = '🎤';
+                            }
+                        };
+                        reader.readAsDataURL(blob);
+                    };
+                    voiceRecorder.start();
+                    micBtn.textContent = '⏹';
+                } catch (err) {
+                    addMessage(`Mic unavailable: ${err}`, 'assistant');
+                    micBtn.textContent = '🎤';
+                }
+            };
         }
 
         input.onkeydown = (e) => {
