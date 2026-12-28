@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import PageHeader from "@/components/PageHeader";
+import TaskRoutingPanel from "@/components/TaskRoutingPanel";
 import {
     deleteProvider,
     listProviders,
@@ -497,6 +498,8 @@ export default function ProvidersPage() {
                         </div>
                     </form>
                 </section>
+
+                <TaskRoutingPanel providers={providers} />
             </div>
         </div>
     );

@@ -75,3 +75,45 @@ export function testProvider(id: string): Promise<ProviderTestResult> {
     method: "POST",
   });
 }
+
+export interface TaskRouteInfo {
+  task_type: string;
+  description: string;
+  provider_id: string;
+  model: string;
+  fallback_provider_id: string | null;
+  fallback_model: string | null;
+  is_custom: boolean;
+  calls: number;
+  last_used_at: string | null;
+}
+
+export interface TaskRoutingResponse {
+  active_default: ProvidersResponse["active"];
+  routes: TaskRouteInfo[];
+}
+
+export function getTaskRouting(): Promise<TaskRoutingResponse> {
+  return apiJson<TaskRoutingResponse>("/api/v1/providers/routing", { cache: "no-store" });
+}
+
+export function setTaskRoute(
+  taskType: string,
+  payload: { provider_id: string; model: string }
+): Promise<TaskRouteInfo> {
+  return apiJson<TaskRouteInfo>(
+    `/api/v1/providers/routing/${encodeURIComponent(taskType)}`,
+    {
+      method: "PUT",
+      headers: JSON_HEADERS,
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function resetTaskRoute(taskType: string): Promise<{ task_type: string; reset: boolean }> {
+  return apiJson<{ task_type: string; reset: boolean }>(
+    `/api/v1/providers/routing/${encodeURIComponent(taskType)}`,
+    { method: "DELETE" }
+  );
+}

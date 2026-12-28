@@ -298,6 +298,113 @@ def plugins():
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#  PROVIDERS & TASK ROUTING
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+@app.command()
+def providers():
+    """List configured AI providers and the active default."""
+    try:
+        with httpx.Client(timeout=10.0, headers=_get_headers()) as client:
+            resp = client.get(f"{API_URL}/providers")
+            if resp.status_code != 200:
+                console.print(f"[red]Error {resp.status_code}: {resp.text}[/red]")
+                return
+            data = resp.json()
+            active_id = data.get("active", {}).get("provider_id")
+            table = Table(title="AI Providers", box=box.ROUNDED, border_style="cyan")
+            table.add_column("ID", style="cyan bold")
+            table.add_column("Type", style="yellow")
+            table.add_column("Default Model", style="white")
+            table.add_column("Status", style="green")
+            for p in data.get("providers", []):
+                status_str = "ACTIVE" if p.get("id") == active_id else ("enabled" if p.get("enabled") else "disabled")
+                table.add_row(
+                    str(p.get("id", "")),
+                    str(p.get("type", "")),
+                    str(p.get("default_model", "")),
+                    status_str,
+                )
+            console.print(table)
+    except httpx.HTTPError as exc:
+        console.print(f"[red]❌ Request failed: {exc}[/red]")
+
+
+@app.command("use-provider")
+def use_provider(
+    provider_id: str = typer.Argument(..., help="Configured provider ID to activate."),
+    model: str | None = typer.Option(None, help="Optional model override."),
+):
+    """Switch the active default AI provider (and optional model)."""
+    payload: dict[str, str] = {"provider_id": provider_id}
+    if model:
+        payload["model"] = model
+    try:
+        with httpx.Client(timeout=10.0, headers=_get_headers()) as client:
+            resp = client.post(f"{API_URL}/providers/active", json=payload)
+            if resp.status_code != 200:
+                console.print(f"[red]Error {resp.status_code}: {resp.text}[/red]")
+                return
+            active = resp.json()
+            console.print(
+                f"[green]✅ Active provider:[/green] [bold]{active.get('provider_id')}[/bold] "
+                f"([cyan]{active.get('model')}[/cyan])"
+            )
+    except httpx.HTTPError as exc:
+        console.print(f"[red]❌ Request failed: {exc}[/red]")
+
+
+@app.command()
+def routing():
+    """Show task-based provider/model switching rules and call counters."""
+    try:
+        with httpx.Client(timeout=10.0, headers=_get_headers()) as client:
+            resp = client.get(f"{API_URL}/providers/routing")
+            if resp.status_code != 200:
+                console.print(f"[red]Error {resp.status_code}: {resp.text}[/red]")
+                return
+            table = Table(title="Task-Based Routing & Counters", box=box.ROUNDED, border_style="magenta")
+            table.add_column("Task", style="cyan bold")
+            table.add_column("Provider", style="yellow")
+            table.add_column("Model", style="white")
+            table.add_column("Calls", justify="right", style="green")
+            table.add_column("Mode", style="dim")
+            for r in resp.json().get("routes", []):
+                table.add_row(
+                    str(r.get("task_type", "")),
+                    str(r.get("provider_id", "")),
+                    str(r.get("model", "")),
+                    str(r.get("calls", 0)),
+                    "custom" if r.get("is_custom") else "default",
+                )
+            console.print(table)
+    except httpx.HTTPError as exc:
+        console.print(f"[red]❌ Request failed: {exc}[/red]")
+
+
+@app.command()
+def route(
+    task_type: str = typer.Argument(..., help="Task: chat|code|research|vision|reasoning|swarm|os"),
+    provider_id: str = typer.Argument(..., help="Provider ID to route this task to."),
+    model: str = typer.Argument(..., help="Model name for this task."),
+):
+    """Bind a task type to a specific provider and model."""
+    try:
+        with httpx.Client(timeout=10.0, headers=_get_headers()) as client:
+            resp = client.put(
+                f"{API_URL}/providers/routing/{task_type}",
+                json={"provider_id": provider_id, "model": model},
+            )
+            if resp.status_code != 200:
+                console.print(f"[red]Error {resp.status_code}: {resp.text}[/red]")
+                return
+            console.print(
+                f"[green]✅ Routed [bold]{task_type}[/bold] -> {provider_id} / {model}[/green]"
+            )
+    except httpx.HTTPError as exc:
+        console.print(f"[red]❌ Request failed: {exc}[/red]")
+
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 #  TUI (full-screen Codex/OpenCode-style panel)
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 @app.command()

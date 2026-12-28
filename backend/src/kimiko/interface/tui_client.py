@@ -164,6 +164,22 @@ async def get_json(
         return data if isinstance(data, dict) else {"data": data}
 
 
+async def send_json(
+    base_url: str,
+    headers: dict[str, str],
+    method: str,
+    path: str,
+    payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Perform a POST/PUT/DELETE JSON request against ``base_url + path``."""
+    url = f"{base_url.rstrip('/')}/{path.lstrip('/')}"
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        resp = await client.request(method, url, json=payload, headers=headers)
+        resp.raise_for_status()
+        data = resp.json()
+        return data if isinstance(data, dict) else {"data": data}
+
+
 async def decide_approval(
     base_url: str,
     headers: dict[str, str],

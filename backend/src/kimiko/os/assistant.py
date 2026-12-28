@@ -81,9 +81,11 @@ STATE = {
     "action_results": {},      # {action_id: {stdout, stderr, success, exit_code}}
     "terminal_history": [],    # List of {command, timestamp, status, result_preview}
     "suggestions": [],         # Proactive suggestions queue
+    "thinking": "",            # Live AI thinking/status indicator for popup UI
     "last_response": "",
     "query": None,
-    "query_queue": [],         # FIFO queue of {id, query} for concurrent requests
+    "query_mode": "chat",      # Execution mode for active query (chat | agent | swarm)
+    "query_queue": [],         # FIFO queue of {id, query, mode} for concurrent requests
     "session_id": "os-assistant",
 }
 
@@ -591,6 +593,11 @@ class ContextServer(BaseHTTPRequestHandler):
         elif path == "/suggestions/pending":
             self._json_response({"pending": _get_pending_suggestion()})
 
+        elif path == "/thinking":
+            with STATE_LOCK:
+                thinking = str(STATE.get("thinking", ""))
+            self._json_response({"thinking": thinking})
+
         else:
             self._json_response({"error": "not found"}, 404)
 
@@ -613,10 +620,14 @@ class ContextServer(BaseHTTPRequestHandler):
 
         if self.path == "/query":
             q = payload.get("query")
+            raw_mode = str(payload.get("mode") or "chat").lower()
+            mode = raw_mode if raw_mode in ("chat", "agent", "swarm") else "chat"
             with STATE_LOCK:
                 STATE["last_response"] = ""
+                STATE["thinking"] = f"Queued ({mode})…"
+                STATE["query_mode"] = mode
                 STATE["query"] = q
-            timeout = 120
+            timeout = 180 if mode == "swarm" else 120
             start = time.time()
             while time.time() - start < timeout:
                 with STATE_LOCK:
@@ -626,7 +637,48 @@ class ContextServer(BaseHTTPRequestHandler):
                 time.sleep(0.5)
             with STATE_LOCK:
                 resp_text = STATE["last_response"] or "Timeout waiting for Kimiko."
-            self._json_response({"response": resp_text})
+                STATE["thinking"] = ""
+            self._json_response({"response": resp_text, "mode": mode})
+
+        elif self.path == "/voice/transcribe":
+            raw_audio = payload.get("audio_base64")
+            mime_type = str(payload.get("mime_type") or "audio/webm").split(";", 1)[0].strip()
+            if not isinstance(raw_audio, str) or not raw_audio.strip():
+                return self._json_response({"error": "Missing audio_base64"}, 400)
+            if not mime_type.startswith("audio/"):
+                mime_type = "audio/webm"
+            b64_data = raw_audio.split(",", 1)[1] if "," in raw_audio else raw_audio
+            try:
+                audio_bytes = base64.b64decode(b64_data, validate=True)
+            except Exception:
+                return self._json_response({"error": "Invalid base64 audio payload"}, 400)
+            if not audio_bytes:
+                return self._json_response({"error": "Empty audio payload"}, 400)
+            cur_settings = get_settings()
+            if len(audio_bytes) > cur_settings.audio_max_upload_bytes:
+                return self._json_response({"error": "Audio payload too large"}, 413)
+            with STATE_LOCK:
+                STATE["thinking"] = "Transcribing voice with Whisper…"
+            try:
+                host = "127.0.0.1" if cur_settings.api_host == "0.0.0.0" else cur_settings.api_host
+                api_url = f"http://{host}:{cur_settings.api_port}/v1/audio/transcribe"
+                headers = {"X-API-Key": cur_settings.api_secret_key}
+                ext = mime_type.split("/", 1)[1] if "/" in mime_type else "webm"
+                files = {"file": (f"voice.{ext}", audio_bytes, mime_type)}
+                with httpx.Client(timeout=60.0) as client:
+                    resp = client.post(api_url, files=files, headers=headers)
+                if resp.status_code == 200:
+                    self._json_response(resp.json())
+                else:
+                    self._json_response(
+                        {"error": f"Transcription API {resp.status_code}: {resp.text[:200]}"},
+                        resp.status_code,
+                    )
+            except Exception as exc:
+                self._json_response({"error": str(exc)}, 502)
+            finally:
+                with STATE_LOCK:
+                    STATE["thinking"] = ""
 
         elif self.path == "/terminal/run":
             cmd = payload.get("command")
@@ -980,8 +1032,17 @@ class HotkeyManager:
             time.sleep(3)
 
     # ── Kimiko API Call ──
-    def call_kimiko(self, query):
-        print(f"DEBUG: Calling Kimiko API at {self.api_url}")
+    def call_kimiko(self, query, mode: str = "chat"):
+        normalized_mode = mode if mode in ("chat", "agent", "swarm") else "chat"
+        api_base = self.api_url.removesuffix("/chat")
+        if normalized_mode == "agent":
+            target_url = f"{api_base}/agent/run"
+        elif normalized_mode == "swarm":
+            target_url = f"{api_base}/agent/swarm/run"
+        else:
+            target_url = self.api_url
+
+        print(f"DEBUG: Calling Kimiko API ({normalized_mode}) at {target_url}")
         with STATE_LOCK:
             active_window = STATE["active_window"]
             clipboard = STATE["clipboard"]
@@ -989,28 +1050,54 @@ class HotkeyManager:
             session_id = STATE["session_id"]
             resources = dict(STATE["resources"])
             monitor_count = len(STATE["monitors"])
-        payload = {
-            "message": f"Context: {active_window} | Clipboard: {clipboard}\n\nQuery: {query}",
-            "model": settings.os_model,
-            "images": [screenshot] if screenshot else [],
-            "user_id": OS_USER_ID,
-            "session_id": session_id,
-            "metadata": {
-                "active_window": active_window,
-                "resource_usage": resources,
-                "monitor_count": monitor_count,
-            },
-        }
+            STATE["thinking"] = (
+                "Planning multi-agent swarm…"
+                if normalized_mode == "swarm"
+                else "Running agent reasoning…"
+                if normalized_mode == "agent"
+                else "Thinking…"
+            )
+
+        context_prompt = f"Context: {active_window} | Clipboard: {clipboard}\n\nQuery: {query}"
+        images = [screenshot] if screenshot else []
+        if normalized_mode in ("agent", "swarm"):
+            payload = {
+                "goal": context_prompt,
+                "images": images,
+                "user_id": OS_USER_ID,
+                "session_id": session_id,
+                "max_steps": 4 if normalized_mode == "swarm" else 5,
+            }
+            if normalized_mode == "swarm":
+                payload["max_subtasks"] = 5
+                payload["verify"] = True
+        else:
+            payload = {
+                "message": context_prompt,
+                "model": settings.os_model,
+                "images": images,
+                "user_id": OS_USER_ID,
+                "session_id": session_id,
+                "metadata": {
+                    "active_window": active_window,
+                    "resource_usage": resources,
+                    "monitor_count": monitor_count,
+                },
+            }
         headers = {"X-API-Key": self.api_key}
+        timeout = 180.0 if normalized_mode == "swarm" else 120.0
 
         try:
-            with httpx.Client(timeout=120.0) as client:
-                resp = client.post(self.api_url, json=payload, headers=headers)
+            with httpx.Client(timeout=timeout) as client:
+                resp = client.post(target_url, json=payload, headers=headers)
                 print(f"DEBUG: API Response Code: {resp.status_code}")
                 if resp.status_code == 200:
                     data = resp.json()
-                    msg = data.get("message", {})
-                    content = msg.get("content", "No content returned.")
+                    if normalized_mode in ("agent", "swarm"):
+                        content = data.get("answer") or "No content returned."
+                    else:
+                        msg = data.get("message", {})
+                        content = msg.get("content", "No content returned.")
                     with STATE_LOCK:
                         STATE["last_response"] = content
                 else:
@@ -1021,6 +1108,9 @@ class HotkeyManager:
             print(f"DEBUG: Connection Error: {e}")
             with STATE_LOCK:
                 STATE["last_response"] = f"Connection Error: {str(e)}"
+        finally:
+            with STATE_LOCK:
+                STATE["thinking"] = ""
 
     # ── Trigger (Hotkey Pressed) ──
     def trigger(self):
@@ -1054,16 +1144,23 @@ class HotkeyManager:
     def watch_queries(self):
         while True:
             q = None
+            mode = "chat"
             with STATE_LOCK:
                 queue = STATE.setdefault("query_queue", [])
                 if queue:
                     item = queue.pop(0)
-                    q = item.get("query") if isinstance(item, dict) else item
+                    if isinstance(item, dict):
+                        q = item.get("query")
+                        mode = str(item.get("mode") or "chat")
+                    else:
+                        q = item
                 elif STATE["query"]:
                     q = STATE["query"]
+                    mode = str(STATE.get("query_mode") or "chat")
                     STATE["query"] = None
+                    STATE["query_mode"] = "chat"
             if q:
-                self.call_kimiko(q)
+                self.call_kimiko(q, mode=mode)
             time.sleep(0.5)
 
     # ── Main Entry ──

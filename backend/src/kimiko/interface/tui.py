@@ -26,6 +26,8 @@ _HELP_TEXT = """\
 - `/memory` — show stored facts
 - `/plugins` — list loaded plugins
 - `/providers` — list configured AI providers
+- `/provider <id> [model]` — switch active AI provider
+- `/route [task] [provider_id] [model]` — show or set task-based routing rules
 - `/approve [id]` — approve pending OS action
 - `/deny [id]` — deny pending OS action
 - `/clear` — clear transcript (or `Ctrl+L`)
@@ -376,6 +378,20 @@ class KimikoTUI(App[None]):
                 self._log_error("Usage: /session <session-id>")
         elif name in ("models", "memory", "plugins", "providers"):
             self._fetch_info(name)
+        elif name == "provider":
+            parts = arg.split()
+            if not parts:
+                self._log_error("Usage: /provider <provider_id> [model]")
+            else:
+                self._switch_provider(parts[0], parts[1] if len(parts) > 1 else None)
+        elif name == "route":
+            parts = arg.split()
+            if not parts:
+                self._show_routing()
+            elif len(parts) == 3:
+                self._set_route(parts[0], parts[1], parts[2])
+            else:
+                self._log_error("Usage: /route [task_type provider_id model]")
         elif name in ("approve", "deny"):
             target_id = arg or (
                 str(self.pending_approval.get("id", "")) if self.pending_approval else ""
@@ -441,6 +457,54 @@ class KimikoTUI(App[None]):
             self._log_system(f"Approval `{action_id}` **{'approved' if approve else 'denied'}**.")
         except Exception as exc:
             self._log_error(f"Approval failed: {exc}")
+
+    @work(exclusive=False)
+    async def _switch_provider(self, provider_id: str, model: str | None) -> None:
+        payload: dict[str, Any] = {"provider_id": provider_id}
+        if model:
+            payload["model"] = model
+        try:
+            active = await tui_client.send_json(
+                self.api_url, self.headers, "POST", "/providers/active", payload
+            )
+            new_model = str(active.get("model") or self.model)
+            self.model = new_model
+            self._refresh_chrome()
+            self._log_system(
+                f"Active provider switched to **{active.get('provider_id', provider_id)}** (`{new_model}`)."
+            )
+        except Exception as exc:
+            self._log_error(f"Failed to switch provider: {exc}")
+
+    @work(exclusive=False)
+    async def _show_routing(self) -> None:
+        try:
+            data = await tui_client.get_json(self.api_url, self.headers, "/providers/routing")
+            rows = data.get("routes", [])
+            md = "**Task-Based Routing & Counters**\n" + "\n".join(
+                f"- `{r.get('task_type')}` → `{r.get('provider_id')}` / `{r.get('model')}` "
+                f"(calls: {r.get('calls', 0)}, {'custom' if r.get('is_custom') else 'default'})"
+                for r in rows
+            )
+            self._log_system(md)
+        except Exception as exc:
+            self._log_error(f"Failed to load routing: {exc}")
+
+    @work(exclusive=False)
+    async def _set_route(self, task_type: str, provider_id: str, model: str) -> None:
+        try:
+            await tui_client.send_json(
+                self.api_url,
+                self.headers,
+                "PUT",
+                f"/providers/routing/{task_type}",
+                {"provider_id": provider_id, "model": model},
+            )
+            self._log_system(
+                f"Routed **`{task_type}`** → `{provider_id}` / `{model}`."
+            )
+        except Exception as exc:
+            self._log_error(f"Failed to set route: {exc}")
 
     @work(exclusive=True)
     async def _run_prompt(self, prompt: str) -> None:
