@@ -1,12 +1,12 @@
 # 🐳 Deployment & Setup
 
-Kimiko is orchestrated using Docker Compose for consistent local development and production-ready environments.
+Kimiko is orchestrated using Docker Compose (`docker-compose.yml`) with dedicated `backend/` and `frontend/` build contexts.
 
 ## 💻 Hardware Requirements
 
-- **Minimum**: 16GB RAM, modern CPU.
-- **Recommended**: NVIDIA GPU with 6GB+ VRAM (e.g., RTX 3060/4050 or higher).
-- **Storage**: ~20GB for Docker images and local LLM/Voice models.
+- **Minimum**: 16 GB RAM, modern multi-core CPU.
+- **Recommended**: NVIDIA GPU with 6 GB+ VRAM (e.g., RTX 3060 / 4050 or higher).
+- **Storage**: ~20 GB for Docker images and local LLM/voice models.
 
 ---
 
@@ -14,98 +14,85 @@ Kimiko is orchestrated using Docker Compose for consistent local development and
 
 ### 1. Prerequisites
 - Docker & Docker Compose
-- NVIDIA Container Toolkit (for GPU acceleration)
+- NVIDIA Container Toolkit (for local GPU acceleration)
 
 ### 2. Environment Configuration
-Create a `.env` file in the root directory:
+Copy `.env.example` to `.env` in the repository root and configure your secrets and any optional cloud provider keys (`OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `NVIDIA_API_KEY`, `OPENCODE_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `TOGETHER_API_KEY`, `MISTRAL_API_KEY`).
+
+For production, set:
 ```env
-OLLAMA_HOST=http://host.docker.internal:11434
-POSTGRES_URL=postgresql+asyncpg://kimiko:password@db:5432/kimiko
-QDRANT_HOST=qdrant
-REDIS_URL=redis://redis:6379/0
-OPENAI_API_KEY=your_key_here_for_smart_burst
+KIMIKO_ENV=production
+KIMIKO_API_SECRET_KEY=<strong-unique-random-secret>
+KIMIKO_AUTO_CREATE_SCHEMA=false
 ```
 
 ### 3. Launch the Stack
 ```bash
-docker-compose up -d --build
+docker compose up -d --build
 ```
 
 ---
 
 ## 🏗️ Services Overview
 
-- **`kimiko-api`**: The main FastAPI application serving the REST endpoints.
-- **`kimiko-worker`**: Background task processor (Fact extraction, document indexing).
-- **`ollama`** *(optional)*: Containerised LLM runtime, enabled with the
-  `docker-ollama` profile. By default Kimiko uses the Ollama running on the host.
-- **`qdrant`**: Vector database for semantic search.
-- **`postgres`**: Relational storage for memories and facts.
-- **`redis`**: High-speed cache for chat sessions.
+- **`kimiko-migrate`**: One-shot job running `alembic upgrade head` against PostgreSQL before the API starts.
+- **`kimiko-api`**: FastAPI application (`./backend/Dockerfile`) exposing port `8000` and mounting persistent state at `/var/lib/kimiko` (`providers.json`, `mcp_servers.json`, `plugin_state.json`).
+- **`kimiko-worker`**: Celery background worker (fact extraction, document indexing).
+- **`kimiko-web`**: Next.js 16 dashboard (`./frontend/`) on port `3000`.
+- **`ollama`** *(optional)*: Containerized LLM runtime behind `--profile docker-ollama`. By default, Kimiko connects to Ollama running on the host (`http://host.docker.internal:11434`).
+- **`qdrant`**: Vector database for semantic search (`6333`/`6334`).
+- **`postgres`**: PostgreSQL 16 relational store (`5432`).
+- **`redis`**: Redis 7 cache, rate limiter, and Celery broker (`6379`).
 
 ---
 
-## 🗄️ Database Bootstrap
+## 🗄️ Database Migrations
 
-In development the API creates any missing tables at startup
-(`Base.metadata.create_all`, which is a no-op once the schema exists) and seeds
-a local default user:
+In development (`KIMIKO_AUTO_CREATE_SCHEMA=true`), missing tables are bootstrapped at startup and a local default user is seeded (`username: default`, UUID `11111111-1111-1111-1111-111111111111`).
 
-| Field | Value |
-| --- | --- |
-| username | `default` |
-| id | `11111111-1111-1111-1111-111111111111` |
-
-This makes `GET /v1/memory/facts?user_id=default` work on a brand-new database
-and attributes anonymous web/CLI chats to a real `users` row. It is controlled
-by `KIMIKO_AUTO_CREATE_SCHEMA` (default `true` in development). Production
-always disables startup schema creation, so Alembic is the sole schema
-authority there:
-
+In production, startup schema creation is forced off and Alembic is the sole schema authority:
 ```bash
+cd backend
 alembic upgrade head
 ```
 
-The migration chain is safe to run against a database that was previously
-bootstrapped by `create_all`; table and index creation is idempotent.
+Current migration chain (`backend/alembic/versions/`):
+1. `5f8a1c2d3e4b_initial_core_tables.py`
+2. `904f1b76fdd3_add_userfact.py`
+3. `b7c9d1e2f3a4_add_hot_path_indexes.py`
+4. `c8d4e5f6a7b8_add_api_key_lookup_hash.py`
+5. `d1e2f3a4b5c6_align_desc_and_hashed_fact_indexes.py`
 
 ---
 
-## 🖥️ Web Dashboard
+## 🖥️ Web Dashboard (`frontend/`)
 
-The Next.js dashboard in `web/` talks to the API through server-side rewrites:
+The Next.js dashboard proxies API requests through server-side route handlers so credentials never reach the browser:
 
 | Frontend path | Backend path |
 | --- | --- |
 | `/health` | `/health` |
 | `/api/metrics` | `/metrics` (Prometheus) |
-| `/v1/:path*` | `/v1/:path*` |
+| `/api/v1/:path*` | `/v1/:path*` (injects `KIMIKO_API_KEY` server-side) |
 
-The backend origin defaults to `http://localhost:8000` and can be overridden
-with `KIMIKO_API_URL` (for example `KIMIKO_API_URL=http://192.168.1.10:8000`).
+Override the backend origin with `KIMIKO_API_URL` (default `http://localhost:8000`).
 
 ```bash
-cd web
+cd frontend
 npm install
-npm run build && npm start     # production
-# or: npm run dev              # development, hot reload
+npm run build && npm start   # production
+# or: npm run dev            # development with hot reload
 ```
-
-Note: `/metrics` in the browser is the dashboard page, which is why the
-Prometheus scrape endpoint is proxied at `/api/metrics` instead.
 
 ---
 
 ## 🔄 Model Initialization
 
-Kimiko talks to whichever Ollama instance `KIMIKO_OLLAMA_BASE_URL` points at.
-The default Compose stack expects Ollama on the host
-(`http://host.docker.internal:11434`) because a host install already has GPU
-access configured. A containerised Ollama is available behind an opt-in profile:
-
+By default, Compose points `KIMIKO_OLLAMA_BASE_URL` at your host Ollama instance (`http://host.docker.internal:11434`). To run Ollama inside Docker instead:
 ```bash
 docker compose --profile docker-ollama up -d
 ```
+And set `KIMIKO_DOCKER_OLLAMA_BASE_URL=http://ollama:11434` in `.env`.
 
 ### Recommended models for 6 GB VRAM / 16 GB RAM
 
@@ -113,14 +100,10 @@ docker compose --profile docker-ollama up -d
 | --- | --- | --- | --- |
 | Chat, reasoning, code, tools, vision | `qwen3.5:4b` | ~3.3 GB | Default. Multimodal, 256K context, thinking mode |
 | Embeddings | `embeddinggemma-2:270m` | ~304 MB | 768-d, multilingual + code, 8K context |
-| Quality upgrade (optional) | `qwen3.5:9b` | ~6.6 GB | Better answers; needs partial CPU offload on 6 GB |
+| Quality upgrade (optional) | `qwen3.5:9b` | ~6.6 GB | Needs partial CPU offload on 6 GB |
 | Code/agent upgrade (optional) | `mimo-v2.6:9b` | ~6.6 GB | Qwen3.5-9B fine-tune for code and agent workflows |
 
-`qwen3-coder:30b` (~19 GB) and other 20B+ models do not fit this hardware and are
-not recommended.
-
-Pull the defaults and point Kimiko at them:
-
+Pull defaults on the host:
 ```bash
 ollama pull qwen3.5:4b
 ollama pull embeddinggemma-2:270m
@@ -132,7 +115,4 @@ KIMIKO_EMBEDDING_MODEL=embeddinggemma-2:270m
 KIMIKO_VECTOR_SIZE=768
 ```
 
-> **Switching embedding models?** Vectors from different models are not
-> comparable. Recreate the `memories` collection in Qdrant so it is rebuilt with
-> the new model's dimension.
-
+> **Switching embedding models?** Vectors from different models are incompatible. Recreate the `memories` collection in Qdrant so it matches the new dimension.
