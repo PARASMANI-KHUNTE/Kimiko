@@ -113,7 +113,7 @@ flowchart LR
         TR[Tool Registry]
     end
     
-    subgraph PluginsDir [src/kimiko/plugins/installed/]
+    subgraph PluginsDir [backend/src/kimiko/plugins/installed/]
         P1[Weather Plugin]
         P2[Custom Plugin]
     end

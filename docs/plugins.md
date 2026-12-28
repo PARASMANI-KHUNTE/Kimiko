@@ -4,7 +4,7 @@ Kimiko is designed to be extensible. You can add new capabilities without touchi
 
 ## 🏗️ Plugin Structure
 
-Plugins live in `src/kimiko/plugins/installed/`. Each plugin consists of:
+Plugins live in `backend/src/kimiko/plugins/installed/`. Each plugin consists of:
 1. **The Plugin Class**: Extends `PluginBase` and provides metadata.
 2. **Tools**: One or more classes extending `BaseTool`.
 
@@ -32,7 +32,7 @@ class MyPlugin(PluginBase):
 
 ## 🛡️ Namespacing & Safety
 
-- **Automatic Namespacing**: The Plugin Manager automatically prefixes every tool with the plugin name. If your plugin is named `weather` and your tool is `get_forecast`, the agent sees it as `weather.get_forecast`.
+- **Automatic Namespacing**: The Plugin Manager automatically prefixes every plugin module under `kimiko_plugin.<name>` and every tool with its plugin name (e.g., `weather.get_forecast`) so extensions cannot shadow core tools.
 - **Dependency Isolation**: Plugins can bring their own pip dependencies; just ensure they are available in the runtime environment.
 - **Lifecycle Hooks**: Use `initialize()` to setup API clients and `shutdown()` to release resources.
 
@@ -40,7 +40,7 @@ class MyPlugin(PluginBase):
 
 ## 🚀 How to Add a Plugin
 
-1. Create a new `.py` file in `src/kimiko/plugins/installed/`.
+1. Create a new `.py` file in `backend/src/kimiko/plugins/installed/`.
 2. Implement your logic extending `PluginBase`.
 3. Restart the Kimiko API container.
 4. The Agent will automatically discover the new tools in its next reasoning loop.
